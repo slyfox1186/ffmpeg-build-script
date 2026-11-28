@@ -65,6 +65,7 @@ class VersionResolver:
         completed = self.runner.capture(
             [
                 "curl",
+                "--disable",
                 "--proto",
                 "=https",
                 "--proto-redir",

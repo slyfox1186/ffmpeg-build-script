@@ -13,17 +13,21 @@ still require archive validation.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import hashlib
+import lzma
 import os
 import posixpath
 import re
 import tarfile
 import tempfile
+import zlib
 from collections.abc import Callable, Iterator
 from enum import Enum, auto
 from pathlib import Path
 
 from . import shellquote
+from .download_progress import terminal_progress
 from .errors import BuildError
 from .exec import Runner
 from .logging import Logger
@@ -38,6 +42,14 @@ from .state import publish_atomically
 SUPPORTED_ARCHIVE_SUFFIXES = (".tar", ".tar.bz2", ".tar.gz", ".tar.xz")
 _ARCHIVE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_INVALID_ARCHIVE_ERRORS = (
+    tarfile.TarError,
+    gzip.BadGzipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    KeyError,
+)
 
 
 class DownloadSettings:
@@ -75,27 +87,31 @@ def archive_output_directory(filename: str) -> str:
 
 
 def file_sha256(path: Path) -> str | None:
-    if not is_exclusive_regular_file(path):
+    if not is_exclusive_regular_file(path, raise_on_error=True):
         return None
     digest = hashlib.sha256()
     try:
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
-    except OSError:
-        return None
+    except OSError as error:
+        raise BuildError(f"Unable to read '{path}' for its checksum: {error}") from error
     return digest.hexdigest()
 
 
 def archive_checksum_matches(archive: Path, checksum_file: Path | None = None) -> bool:
     """Detect cache damage between runs using the locally recorded digest."""
     record = checksum_file if checksum_file is not None else Path(f"{archive}.sha256")
-    if not is_exclusive_regular_file(archive) or not is_exclusive_regular_file(record):
+    if not is_exclusive_regular_file(archive, raise_on_error=True) or not is_exclusive_regular_file(
+        record, raise_on_error=True
+    ):
         return False
     try:
         lines = record.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return False
+    except OSError as error:
+        raise BuildError(f"Unable to read checksum record '{record}': {error}") from error
     if len(lines) != 1 or not _SHA256.match(lines[0]):
         return False
     return file_sha256(archive) == lines[0]
@@ -169,7 +185,7 @@ class Downloader:
         enforce the single-root rule or the "has payload below the root" rule
         that stripping one component depends on, so those stay explicit here.
         """
-        if not is_exclusive_regular_file(archive):
+        if not is_exclusive_regular_file(archive, raise_on_error=True):
             return False
         try:
             if archive.stat().st_size > self.settings.max_bytes:
@@ -178,7 +194,7 @@ class Downloader:
             names: list[str] = []
             sizes: dict[str, int] = {}
             expanded_bytes = 0
-            with tarfile.open(archive) as bundle:
+            with archive.open("rb") as content, tarfile.open(fileobj=content) as bundle:
                 for member in bundle:
                     if len(names) >= self.settings.max_members:
                         self.logger.warn(
@@ -224,7 +240,10 @@ class Downloader:
                         return False
                     sizes[name] = size
                     names.append(member.name)
-        except (tarfile.TarError, OSError, EOFError, KeyError) as error:
+        except (OSError, *_INVALID_ARCHIVE_ERRORS) as error:
+            # bz2 reports a corrupt stream as OSError without a filesystem errno.
+            if isinstance(error, OSError) and error.errno is not None:
+                raise BuildError(f"Unable to read archive '{archive}': {error}") from error
             self.logger.warn(f"Unable to list tar archive '{archive}': {error}")
             return False
 
@@ -357,6 +376,7 @@ class Downloader:
         settings = self.settings
         arguments = [
             "curl",
+            "--disable",
             "--fail",
             "--silent",
             "--show-error",
@@ -387,9 +407,9 @@ class Downloader:
             "bytes: %{size_download}; URL: %{url_effective}\n",
             url,
         ]
-        self.logger.get(url, filename)
+        self.logger.get(url, filename, progress=terminal_progress())
         # The record above names the URL; the transport flags only matter in --debug.
-        if self.runner.run_logged(arguments, quiet=True) != 0:
+        if self.runner.run_logged(arguments, quiet=True, download=filename) != 0:
             self._discard_partial(temporary)
             self.logger.warn(f"Failed to download '{filename}'.")
             return False
@@ -437,12 +457,12 @@ class Downloader:
                 # from 3.14: this project targets exactly that range, so the
                 # default would change behavior between supported hosts.
                 bundle.extractall(path=staging, filter="data")
-        except (tarfile.TarError, OSError, EOFError, KeyError) as error:
+        except (OSError, *_INVALID_ARCHIVE_ERRORS) as error:
             self.logger.warn(f"Failed to extract '{archive}': {error}")
             self._discard_staging(staging)
             return (
                 ExtractionResult.LOCAL_FAILURE
-                if isinstance(error, OSError)
+                if isinstance(error, OSError) and not isinstance(error, gzip.BadGzipFile)
                 else ExtractionResult.INVALID_ARCHIVE
             )
 

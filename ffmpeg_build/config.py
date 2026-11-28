@@ -25,6 +25,7 @@ _TABLE = re.compile(r"^\[([A-Za-z0-9._-]+)\]$")
 _ASSIGNMENT = re.compile(r"^([A-Za-z0-9_-]+)[ \t]*=[ \t]*(.*)$")
 _COMPILER = re.compile(r"""^(?:"(gcc|clang)"|'(gcc|clang)')$""")
 _QUOTED = re.compile(r"""^(?:"([^"]*)"|'([^']*)')$""")
+_INVALID_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _SUPPORTED_TABLES = ("build", "packages")
 COMPILERS = ("gcc", "clang")
 # `native` tunes for the building CPU and runs only on CPUs like it; the others
@@ -110,7 +111,7 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
     if not config_file.is_file():
         raise UsageError(f"Config file not found: '{config_file}'.")
     try:
-        text = config_file.read_text(encoding="utf-8")
+        text = config_file.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as error:
         raise UsageError(f"Config file is not readable: '{config_file}'. {error}") from error
 
@@ -120,11 +121,14 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
     seen_entries: set[str] = set()
     current_table = ""
 
-    for line_number, raw_line in enumerate(text.splitlines(), start=1):
-        line = raw_line.split("#", 1)[0].strip()
+    # Only LF and CRLF end a TOML comment. Unicode line separators are valid comment text.
+    for line_number, raw_line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
+        location = f"'{config_file}:{line_number}'"
+        if _INVALID_CONTROL.search(raw_line):
+            raise UsageError(f"Invalid TOML control character at {location}.")
+        line = raw_line.split("#", 1)[0].strip(" \t")
         if not line:
             continue
-        location = f"'{config_file}:{line_number}'"
 
         table_match = _TABLE.match(line)
         if table_match:
@@ -186,12 +190,15 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
                 raise UsageError(f"Unsupported '[build]' key '{key}' at {location}.")
         elif current_table == "packages":
             canonical = registry.canonical_key(key)
-            if canonical not in registry.PACKAGES:
-                raise UsageError(f"Unsupported '[packages]' key '{key}' at {location}.")
             entry_id = f"packages.{canonical}"
             if entry_id in seen_entries:
                 raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
             seen_entries.add(entry_id)
+            if canonical == "yasm":
+                logger.warn(f"Ignoring retired package 'yasm' at {location}.")
+                continue
+            if canonical not in registry.PACKAGES:
+                raise UsageError(f"Unsupported '[packages]' key '{key}' at {location}.")
             if canonical != key:
                 logger.warn(
                     f"Config key 'packages.{key}' is deprecated; use 'packages.{canonical}'."
@@ -263,9 +270,7 @@ enable_gpl_and_non_free = {gpl}
 def render_config(settings: BuildSettings, states: dict[str, bool]) -> str:
     """Emit a configuration file from the registry.
 
-    One generator produces both `example.toml` and whatever the menu saves, so
-    the 127-key parity the linter checks is generated rather than
-    hand-maintained, and the two files cannot drift in shape.
+    The template and menu output use the same registry and generator.
     """
     settings.validate()
     parts = [

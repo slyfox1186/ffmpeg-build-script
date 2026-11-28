@@ -28,6 +28,7 @@ from .helpers import (
     install_rustup,
     meson_ninja_install,
     pkgconfig_add_private_lib,
+    pre_c23_cflags,
 )
 from .system_setup import set_ant_path
 
@@ -556,12 +557,13 @@ def _install_gpl_video(context: BuildContext) -> None:
         )
         generic = source / "build/generic"
         context.execute(["sh", "bootstrap.sh"], cwd=generic)
-        # Xvid's bool typedef predates C23. Keep its int representation and
-        # constrain only this recipe when newer Autoconf selects GNU C23.
+        # Xvid typedefs its own int-sized bool. Its configure prefers any yasm
+        # on PATH over NASM; `ac_yasm=no` keeps NASM, the build's only
+        # assembler, whatever the host has installed.
         context.execute(
-            ["sh", "configure", f"--prefix={workspace}"],
+            ["sh", "configure", f"--prefix={workspace}", "ac_yasm=no"],
             cwd=generic,
-            env_overrides={"CFLAGS": f"{context.env.get('CFLAGS', '')} -std=gnu17".strip()},
+            env_overrides=pre_c23_cflags(context),
         )
         # Upstream's all/install targets unconditionally build and install both
         # variants. FFmpeg needs only xvid.h and libxvidcore.a.
@@ -589,25 +591,30 @@ def _x265_release(context: BuildContext) -> str | None:
     release = context.fetch_version_if_enabled("x265", context.versions.x265)
     if release is None:
         return None
-    marker = context.marker_path("x265")
-    recorded = read_marker_version(marker)
-    if recorded is None or not X265_RELEASE_PATTERN.fullmatch(recorded):
-        return release
-    if version_compare(recorded, release) > 0:
-        context.logger.warn(
-            f"x265: the newest release found upstream, {release}, is older than the "
-            f"recorded {recorded}; a release host was probably unreachable. "
-            f"Keeping {recorded}."
-        )
-        return recorded
-    if recorded == release and context.workspace_pkgconf_modules_ready("x265"):
+    completed = read_marker_version(context.marker_path("x265"))
+    if context.latest:
+        upstream = release
+        # Starting an upgrade writes the new pin before removing the old marker.
+        for record in (completed, read_marker_version(context.pin_path("x265"))):
+            if (
+                record
+                and X265_RELEASE_PATTERN.fullmatch(record)
+                and version_compare(record, release) > 0
+            ):
+                release = record
+        if release != upstream:
+            context.logger.warn(
+                f"x265: the newest release found upstream, {upstream}, is older than the "
+                f"recorded {release}; a release host was probably unreachable. Keeping {release}."
+            )
+    if completed == release and context.workspace_pkgconf_modules_ready("x265"):
         reported = context.pkgconf_modversion("x265")
         if reported and reported != release:
             context.logger.warn(
                 f"x265 {release} is installed but its metadata reports '{reported}'; "
                 "rebuilding it with the correct release metadata."
             )
-            marker.unlink(missing_ok=True)
+            context.invalidate("x265")
     return release
 
 
@@ -751,7 +758,7 @@ def _build_x265(context: BuildContext, release: str) -> None:
     context.execute(["ninja", f"-j{context.build_threads}"], cwd=eight_bit)
     # Install headers and metadata while Ninja's declared 8-bit archive still
     # exists, then replace only the installed archive with the merged result.
-    context.execute(["ninja", "install"], cwd=eight_bit)
+    context.execute(["ninja", f"-j{context.build_threads}", "install"], cwd=eight_bit)
 
     context.execute(["mv", "libx265.a", "libx265_main.a"], cwd=eight_bit)
     context.execute(

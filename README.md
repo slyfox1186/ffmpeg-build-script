@@ -9,6 +9,27 @@ build complete.
 The project favors static dependency archives, but the final binary can still
 link dynamically to selected operating-system libraries and GPU runtimes.
 
+## FFmpeg 9.1 and package downloads
+
+On a fresh build, the builder looks up the latest stable FFmpeg release.
+On a repeat build, it keeps the recorded release unless you pass `--latest`.
+The configure options depend on the selected release, the packages you chose,
+and the CPU, GPU drivers, headers and libraries available on your machine.
+For example, FFmpeg 9.1 removed `--enable-opengl`. Older releases that offer
+it still receive the option when OpenGL is selected and GLX headers are present.
+[Upstream OpenGL change](https://github.com/FFmpeg/FFmpeg/commit/f3aa9ceb4b944551a3ef3e5b63c0fd9c29c4b455)
+
+Package transfers now update one `[DOWNLOADING]` line in the terminal.
+Archives show bytes and speed, plus a percentage when the server supplies
+the size. Git clones show progress for the current phase. The build log
+keeps the URL and HTTP details for troubleshooting.
+
+Two fixes help existing workspaces resume. The builder finds libass in the
+directory its `libass.pc` declares, including Debian multiarch paths, and
+checks that the static archive defines the assembly kernel. libsndfile 1.2.2
+uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
+[Upstream libsndfile fix](https://github.com/libsndfile/libsndfile/commit/2251737b3b175925684ec0d37029ff4cb521d302)
+
 ## Latest changes (since 8.1.0)
 
 - **libass keeps its assembly kernels.** The recipe disabled every optional
@@ -205,7 +226,7 @@ link dynamically to selected operating-system libraries and GPU runtimes.
 
 - The builder and diagnostic tools are now Python. The entry point is
   `build-ffmpeg.py`; the Bash scripts have been removed.
-- `--menu` edits all 127 package choices, checks dependencies, saves a TOML
+- `--menu` edits all 126 package choices, checks dependencies, saves a TOML
   configuration, and launches the build. Its Textual interface saves compiler
   and package choices immediately, with mouse and keyboard navigation.
 - Python 3.12 or newer is required. Command-line builds use the standard
@@ -302,6 +323,9 @@ space. Restrict parallelism on smaller machines:
 ```bash
 python3 build-ffmpeg.py --build --jobs 8 --config ./custom.toml
 ```
+
+The selected job count also applies when building Ninja, installing cargo-c,
+and building prerequisites of Ninja install targets.
 
 ## Command-line interface
 
@@ -468,7 +492,7 @@ Space or Enter; radio markers show the active compiler. A horizontal divider
 separates Compilers from the package categories. In the wide view, Compilers
 stays visible while the package categories scroll below it.
 
-All 127 packages are grouped into 15 types. The Textual interface provides
+All 126 packages are grouped into 15 types. The Textual interface provides
 scrolling lists, compiler radio buttons, GPL/latest switches, mouse selection,
 search, and visible keyboard focus. Large terminals show categories and options
 side by side. Narrow or short terminals show one pane at a time, with the same
@@ -625,8 +649,12 @@ whenever the FFmpeg source is available to check.
 x265 builds the newest release tagged on either its official Bitbucket
 repository or its GitHub mirror, downloading from Bitbucket when it carries
 that tag and from GitHub otherwise or when the Bitbucket download fails. A
-refresh that reaches only one host never replaces a newer recorded release
-with an older one. The build records the selected release and its commit in
+refresh honors both the completed release and any newer interrupted upgrade
+recorded in `x265.pin`. Reuse requires the workspace's `x265.pc`, merged
+`libx265.a`, and both public headers, `x265.h` and `x265_config.h`. The builder
+checks that the archive exports all three bit-depth APIs for the ABI declared
+by the workspace headers.
+The build records the selected release and its commit in
 `x265Version.txt`, because Git archives carry a stale label there, and a
 finished build whose `x265.pc` reports another release is rebuilt once. Until
 a release contains upstream commit 98eec40, the build adds its `<cstdint>`
@@ -653,11 +681,16 @@ A completed FFmpeg build is reused only while the programs in `/usr/local/bin`
 match the SHA-256 receipt (`packages/ffmpeg.installed`) written when this
 workspace installed them. Programs replaced by another build, even one of the
 same version, trigger an FFmpeg rebuild; workspaces from earlier releases have
-no receipt and rebuild FFmpeg once. Reuse also requires the configure options
-this run would use to equal those recorded in `packages/ffmpeg.configured`. A
+no receipt and rebuild FFmpeg once. When the release source is available,
+the builder compares this run's configure options with `packages/ffmpeg.configured`. A
 system library or CUDA toolkit installed since, or a library that is gone or
 now too old, changes them and rebuilds FFmpeg.
-If a recorded Git checkout is missing or points to another commit,
+If the release source is unavailable, the builder can reuse an installation
+with matching programs and a readable configure receipt. It warns that it
+could not recheck the options. The digest check and program validation share
+one lock, so another workspace cannot replace the binaries between them.
+If the package's own Git checkout or pinned commit object is missing, or the
+checkout points to another commit,
 a normal rerun stops with recovery instructions; restore that checkout or use
 `--latest` to select a fresh snapshot. It does not silently discard the pin.
 Starting a rebuild invalidates that component's completion marker, the
@@ -726,6 +759,13 @@ string `"gcc"` or `"clang"`, and `cpu_target` one of the quoted strings
 `"native"`, `"generic"`, `"x86-64-v2"`, `"x86-64-v3"` or `"x86-64-v4"`; all
 other values must be literal `true` or `false`.
 Duplicate keys are rejected, and unknown package names are fatal.
+Older configurations may still contain the retired `yasm` boolean. The builder
+warns and ignores it. NASM keeps its own selection. An otherwise compatible
+workspace from before Yasm's retirement keeps its completed dependencies and
+reconfigures FFmpeg once.
+
+TOML files accept LF and CRLF line endings. In both TOML and `.env`, a Unicode
+line separator inside a comment is part of the comment.
 With a config file, omitted package keys are disabled; the file is an explicit
 allowlist. CLI opt-ins such as `--latest` and `--enable-gpl-and-non-free` take
 precedence over a corresponding `false` build setting.
@@ -747,6 +787,11 @@ Cleanup asks before removing the validated build root. In a non-interactive
 context it leaves the build root in place and deletes only the checkout's
 cache folders. For an alternate root, run
 `BUILD_ROOT=/same/path python3 build-ffmpeg.py --cleanup`.
+
+A missing build-context record is an error if package markers, version pins,
+FFmpeg installation or configuration receipts, a staged FFmpeg install,
+or installed workspace contents remain. An archive-only cache can initialize
+a new context. Duplicate fields in a context record also prevent reuse.
 
 The portable template leaves `libjxl` and `libshaderc` disabled because the
 required `libjxl-dev` and `libshaderc-dev` packages are absent from Ubuntu
@@ -1105,6 +1150,18 @@ some upstream hosts to return HTML download or verification pages instead of
 archives, or reject command-line requests with HTTP 418. Git lookup failures
 report the upstream diagnostic and exit code in both the terminal and build log.
 
+The builder's direct curl downloads ignore personal curl configuration files.
+Use the proxy environment variables listed below for a proxy, and the system
+CA store for any required certificate authorities.
+
+Package downloads use one `[DOWNLOADING]` row for the filename, progress bar,
+bytes received and transfer rate. A known length adds a percentage. When a
+server streams an archive of unknown length, the bar moves as data arrives.
+Git clones show the current phase and its percentage. Narrow terminals use
+a compact layout. The full URL and HTTP transfer record stay in the build
+log and are also available with `FFMPEG_BUILD_DEBUG=ON`. Cache hits and redirected output
+keep their line-by-line messages.
+
 giflib uses SourceForge's direct download service with its discovered release
 version. Fontconfig prefers current upstream GitLab tags over its older release
 directory. Every downloaded archive still passes the same safety and format checks.
@@ -1115,8 +1172,9 @@ remains excluded, consistent with [curl's proxy environment rules](https://every
 Conda compiler flags and paths remain excluded from native builds.
 
 Archive checks reject unsafe links and special filesystem objects before caching.
-An extraction-time safety rejection removes the invalid cache entry; a local
-disk or permission failure keeps a valid archive available for retry. Extraction
+A decoding error or extraction-time safety rejection discards the damaged archive
+and lets a recipe try its fallback mirror. A local disk or permission failure
+keeps a valid archive available for retry. Extraction
 still uses Python's [data filter](https://docs.python.org/3/library/tarfile.html#tarfile.data_filter)
 and validates the extracted source tree before publishing it.
 

@@ -18,6 +18,20 @@ from .helpers import (
 )
 
 
+def fix_libsndfile_alac_booleans(source: Path) -> None:
+    """Backport libsndfile commit 2251737b to the two ALAC files in release 1.2.2."""
+    for codec, brace in (("decoder", "{"), ("encoder", "{\n")):
+        target = source / "src/ALAC" / f"alac_{codec}.c"
+        original = target.read_bytes()
+        enum = f"typedef enum\n{brace}\tfalse = 0,\n\ttrue = 1\n}} bool ;\n\n".encode()
+        if enum in original:
+            target.write_bytes(
+                original.replace(enum, b"", 1).replace(
+                    b"#include <string.h>\n", b"#include <stdbool.h>\n#include <string.h>\n", 1
+                )
+            )
+
+
 def fix_sdl2_alsa_signatures(context: BuildContext, source: Path) -> None:
     """Apply upstream's ALSA type corrections only to affected SDL sources.
 
@@ -102,6 +116,8 @@ def install_audio_libraries(context: BuildContext) -> None:
             f"https://github.com/libsndfile/libsndfile/releases/download/{libsndfile_version}"
             f"/libsndfile-{libsndfile_version}.tar.xz"
         )
+        if libsndfile_version == "1.2.2":
+            fix_libsndfile_alac_booleans(source)
         configure_make_install(
             context,
             source,

@@ -66,7 +66,13 @@ from .runtime.state import (
     summarize_build_context_changes,
     write_build_root_marker,
 )
-from .stages.ffmpeg_build import FFmpegStage, report_success
+from .stages.ffmpeg_build import (
+    CONFIGURE_RECEIPT_NAME,
+    INSTALL_RECEIPT_NAME,
+    STAGING_PREFIX,
+    FFmpegStage,
+    report_success,
+)
 from .stages.hardware import HardwareDetection
 from .stages.program_path import apply_program_path
 from .stages.system_setup import SystemSetup
@@ -455,10 +461,20 @@ class Orchestrator:
 
         current = self.current_build_context(context)
         if not context_file.is_file():
-            prior_marker = next(context.packages.glob("*.done"), None)
-            if prior_marker is not None:
+            try:
+                has_build_state = any(context.workspace.iterdir()) or any(
+                    entry.name.endswith((".done", ".pin"))
+                    or entry.name in (INSTALL_RECEIPT_NAME, CONFIGURE_RECEIPT_NAME)
+                    or entry.name.startswith(STAGING_PREFIX)
+                    for entry in context.packages.iterdir()
+                )
+            except OSError as error:
                 raise BuildError(
-                    "This legacy workspace has package markers but no build-context record. "
+                    f"Unable to check the workspace for existing build state: {error}"
+                ) from error
+            if has_build_state:
+                raise BuildError(
+                    "This workspace contains build state but has no build-context record. "
                     f"Run '{CLEANUP_COMMAND}' before rebuilding."
                 )
             self._publish_context(context_file, current)
@@ -507,7 +523,10 @@ class Orchestrator:
         build the new dependency and link an FFmpeg that ignores it.
         """
         previous_fields = parse_build_context(previous)
-        reconfigure = previous_fields.get("script_version") != SCRIPT_VERSION
+        reconfigure = (
+            previous_fields.get("script_version") != SCRIPT_VERSION
+            or "package.yasm" in previous_fields
+        )
         if any(
             previous_fields.get(field) != "latest-stable" for field in ("rust_toolchain", "cargo_c")
         ):

@@ -32,12 +32,14 @@ from . import shellquote
 # continuation never reads as a new command.
 COMMAND_INDENT = 4
 MIN_WRAP_WIDTH = 20
+DOWNLOAD_TAG = "[DOWNLOADING]"
 
 # Terminal tag per record level. The log file keeps the level names.
 _TAGS = {
     "STEP": "[STEP]",
     "OK": "[DONE]",
     "INFO": "[INFO]",
+    "DOWNLOAD": DOWNLOAD_TAG,
     "SKIP": "[SKIP]",
     "TIME": "[TIME]",
     "DEBUG": "[DEBUG]",
@@ -51,6 +53,7 @@ _TAG_COLOR = {
     "STEP": "blue",
     "OK": "green",
     "INFO": "green",
+    "DOWNLOAD": "cyan",
     "SKIP": "cyan",
     "TIME": "dim",
     "DEBUG": "dim",
@@ -440,8 +443,12 @@ class Logger:
         )
         self._record("INFO", f"{label}: '{banner}' ({location}).")
 
-    def get(self, url: str, filename: str) -> None:
-        self.line("INFO", f"Downloading {url} as '{filename}'.")
+    def get(self, url: str, filename: str, *, progress: bool = False) -> None:
+        message = f"Downloading {url} as '{filename}'."
+        if progress and _is_terminal(self._out) and not self.debug_enabled:
+            self._record("DOWNLOAD", message)
+        else:
+            self.line("DOWNLOAD", message)
 
     def extracted(self, name: str) -> None:
         self.line("INFO", f"File extracted: '{name}'.")

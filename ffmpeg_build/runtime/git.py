@@ -49,11 +49,22 @@ class GitCloner:
 
     def local_head(self, directory: Path) -> str | None:
         completed = self.runner.capture(
-            ["git", "-C", str(directory), "rev-parse", "HEAD"], timeout=self.operation_timeout
+            [
+                "git",
+                "-C",
+                str(directory),
+                "rev-parse",
+                "--resolve-git-dir",
+                ".git",
+                "--verify",
+                "HEAD^{commit}",
+            ],
+            timeout=self.operation_timeout,
         )
         if completed.returncode != 0:
             return None
-        commit = completed.stdout.strip()
+        # Git prints the verified local .git directory or gitfile target, then the commit.
+        commit = completed.stdout.rstrip("\n").rsplit("\n", 1)[-1]
         return commit if _COMMIT.fullmatch(commit) else None
 
     def clone(
@@ -109,6 +120,7 @@ class GitCloner:
                 [*arguments, str(clone_directory)],
                 env_overrides=environment,
                 timeout=self.clone_timeout,
+                download=repository_name,
             )
             if status == 0:
                 break

@@ -348,9 +348,18 @@ class BuildContext:
                 *artifacts.PKGCONF_MODULES[key]
             ) and artifacts.openssl_uses_system_directory(self.workspace)
         if key == "libass":
-            return self.workspace_pkgconf_modules_ready(
-                *artifacts.PKGCONF_MODULES[key]
-            ) and artifacts.libass_has_assembly_kernels(self.workspace)
+            if not self.workspace_pkgconf_modules_ready("libass"):
+                return False
+            archive = Path(self.pkgconf_variable("libass", "libdir")) / "libass.a"
+            if not archive.is_absolute() or not path_is_within(archive, self.workspace):
+                return False
+            if not archive.is_file():
+                return False
+            # The dispatcher references the kernel even if its defining object is missing.
+            symbols = self.runner.capture(["nm", "-g", "--defined-only", "-j", str(archive)])
+            return symbols.returncode == 0 and "ass_add_bitmaps_avx2" in symbols.stdout.splitlines()
+        if key == "x265":
+            return self.x265_multilib_ready()
         if key == "ffmpeg":
             return os.access("/usr/local/bin/ffmpeg", os.X_OK) and os.access(
                 "/usr/local/bin/ffprobe", os.X_OK
@@ -369,6 +378,28 @@ class BuildContext:
         # Ancillary tools and system packages have no stable workspace artifact
         # contract, so their atomic version marker is the whole story.
         return True
+
+    def x265_multilib_ready(self) -> bool:
+        archive = self.workspace / "lib/libx265.a"
+        include = self.workspace / "include"
+        if not archive.is_file() or not self.workspace_pkgconf_modules_ready("x265"):
+            return False
+        # The standalone 8-bit archive has the public C API but neither high-depth namespace.
+        symbols = self.runner.capture(
+            ["nm", "--extern-only", "--defined-only", "--demangle", "--just-symbols", str(archive)]
+        )
+        api = re.search(r"^x265_api_get_([0-9]+)$", symbols.stdout, re.MULTILINE)
+        if symbols.returncode != 0 or api is None:
+            return False
+        other_depths = {f"x265_{depth}bit::{api[0]}(int)" for depth in (10, 12)}
+        if not other_depths.issubset(symbols.stdout.splitlines()):
+            return False
+        # Absolute header paths prevent a distribution copy from satisfying the probe.
+        return self.compile_probe(
+            f"#if X265_BUILD != {api[1]}\n#error x265 header and archive ABI differ\n#endif\n"
+            "const x265_api *(*probe)(int) = x265_api_get;\n",
+            ["-include", str(include / "x265_config.h"), "-include", str(include / "x265.h")],
+        )
 
     def workspace_static_library_links(self, library: str, source: str) -> bool:
         """Validate static encoder archives with FFmpeg's C linker on reuse.

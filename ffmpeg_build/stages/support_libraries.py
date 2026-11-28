@@ -22,6 +22,7 @@ from .helpers import (
     ensure_autotools,
     meson_ninja_install,
     pkgconfig_add_private_lib,
+    pre_c23_cflags,
 )
 
 
@@ -321,7 +322,16 @@ def _install_gnutls_stack(context: BuildContext) -> None:
         # says. A portable target needs the "fat" build, which carries every
         # variant and selects one at run time.
         portable = () if context.cpu_target == "native" else ("--enable-fat",)
-        configure_make_install(context, source, "--disable-shared", "--enable-static", *portable)
+        # GMP 6.3.0's configure rejects a C23 compiler: its long long
+        # reliability test calls `void g(){}` with arguments.
+        configure_make_install(
+            context,
+            source,
+            "--disable-shared",
+            "--enable-static",
+            *portable,
+            env_overrides=pre_c23_cflags(context),
+        )
         context.build_done("gmp", gmp_version)
 
     nettle_version = context.fetch_version_if_enabled(

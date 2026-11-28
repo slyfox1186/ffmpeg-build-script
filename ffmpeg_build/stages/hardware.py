@@ -326,6 +326,7 @@ class HardwareDetection:
         exit_code = self.runner.run_logged(
             [
                 "curl",
+                "--disable",
                 "--proto",
                 "=https",
                 "--proto-redir",
@@ -345,7 +346,8 @@ class HardwareDetection:
                 "--output",
                 str(keyring_file),
                 keyring_url,
-            ]
+            ],
+            download="cuda-keyring.deb",
         )
         if exit_code != 0:
             safe_remove_tree(temp_directory, context.packages)

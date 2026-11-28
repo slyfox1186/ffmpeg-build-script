@@ -71,7 +71,6 @@ BASE_PACKAGES = (
     "python3-venv",
     "tar",
     "xz-utils",
-    "yasm",
 )
 ESSENTIAL_DEVELOPMENT_PACKAGES = ("libbz2-dev", "liblzma-dev", "libssl-dev", "zlib1g-dev")
 
@@ -96,7 +95,6 @@ REQUIRED_HOST_TOOLS = (
     "tar",
     "timeout",
     "xz",
-    "yasm",
 )
 
 _OS_RELEASE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -503,6 +501,8 @@ class SystemSetup:
     def verify_required_host_tools(self) -> None:
         tools = list(REQUIRED_HOST_TOOLS)
         tools += ["gcc", "g++"] if self.context.compiler == "gcc" else ["clang", "clang++"]
+        if self.context.nonfree_and_gpl and self.context.package_enabled("x265"):
+            tools.append("nm")
         missing = [tool for tool in tools if self.runner.which(tool) is None]
         if missing:
             listed = ", ".join(f"'{tool}'" for tool in missing)

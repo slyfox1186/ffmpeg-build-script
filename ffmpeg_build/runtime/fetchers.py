@@ -397,7 +397,6 @@ _V_PREFIXED_GITHUB = frozenset(
     {
         "ninja-build/ninja",
         "facebook/zstd",
-        "yasm/yasm",
         "xiph/ogg",
         "xiph/opus",
         "xiph/vorbis",

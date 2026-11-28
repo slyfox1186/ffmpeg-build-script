@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import shellquote
+from .download_progress import DownloadProgress, progress_arguments, terminal_progress
 from .errors import BuildError, SignalStop
 from .logging import Logger, format_duration
 
@@ -330,6 +331,7 @@ class Runner:
         stdin_text: str | None = None,
         quiet: bool = False,
         timeout: float | None = None,
+        download: str = "",
     ) -> int:
         try:
             return self._run_logged(
@@ -339,6 +341,7 @@ class Runner:
                 stdin_text=stdin_text,
                 quiet=quiet,
                 timeout=timeout,
+                progress_label=download if download and terminal_progress() else "",
             )
         except FileNotFoundError as error:
             self.logger.error(f"Unable to run command: {error}")
@@ -355,6 +358,7 @@ class Runner:
         stdin_text: str | None = None,
         quiet: bool = False,
         timeout: float | None = None,
+        progress_label: str = "",
     ) -> int:
         """Run a command, log it, and return its status instead of raising.
 
@@ -369,10 +373,12 @@ class Runner:
         """
         if not arguments:
             raise BuildError("run_logged() called without a command.")
+        if progress_label:
+            arguments = progress_arguments(arguments)
         if timeout is not None and Path(arguments[0]).name == "sudo":
             # Killing sudo would orphan the privileged command it relays to.
             raise BuildError("A deadline cannot be applied to a sudo command.")
-        self.logger.run(arguments, quiet=quiet)
+        self.logger.run(arguments, quiet=quiet or bool(progress_label))
         started = self.logger.elapsed_seconds
         environment = self.child_environment(env_overrides)
         working_directory = str(cwd if cwd is not None else NEUTRAL_DIRECTORY)
@@ -381,9 +387,15 @@ class Runner:
         start = self._log_size()
 
         try:
-            if self.debug and self.log_file is not None:
+            if progress_label or (self.debug and self.log_file is not None):
                 exit_code = self._run_teed(
-                    self.log_file, arguments, working_directory, environment, stdin_text, deadline
+                    self.log_file or Path(os.devnull),
+                    arguments,
+                    working_directory,
+                    environment,
+                    stdin_text,
+                    deadline,
+                    progress_label,
                 )
             elif self.log_file is not None:
                 with self.log_file.open("ab") as sink:
@@ -444,6 +456,7 @@ class Runner:
         environment: Mapping[str, str],
         stdin_text: str | None,
         deadline: _Deadline,
+        progress_label: str,
     ) -> int:
         """Stream a command's output while also recording it in `log_file`.
 
@@ -474,12 +487,31 @@ class Runner:
                 output = process.stdout.fileno()
                 # The loop ends when the group's last writer dies; the deadline
                 # thread kills the group even when the write below is stalled.
-                for chunk in iter(lambda: os.read(output, 65536), b""):
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.flush()
-                    sink.write(chunk)
+                chunks = iter(lambda: os.read(output, 65536), b"")
+                if progress_label:
+                    progress = DownloadProgress(
+                        progress_label,
+                        arguments,
+                        sys.stderr,
+                        verbose=self.debug or self.log_file is None,
+                    )
+                    try:
+                        progress.stream(chunks, sink)
+                        exit_code = process.wait()
+                    except BaseException:
+                        try:
+                            progress.draw("stopped")
+                        except (OSError, ValueError):
+                            pass
+                        raise
+                    progress.draw("done" if exit_code == 0 else "failed")
+                else:
+                    for chunk in chunks:
+                        sys.stdout.buffer.write(chunk)
+                        sys.stdout.flush()
+                        sink.write(chunk)
+                    exit_code = process.wait()
                 sink.flush()
-                exit_code = process.wait()
                 deadline.stop()
                 return exit_code
 

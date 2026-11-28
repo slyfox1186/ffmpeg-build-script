@@ -183,7 +183,9 @@ def install_global_tools(context: BuildContext) -> None:
             f"https://github.com/ninja-build/ninja/archive/refs/tags/v{ninja_version}.tar.gz",
             f"ninja-{ninja_version}.tar.gz",
         )
-        context.execute(["python3", "configure.py", "--bootstrap"], cwd=source)
+        # --bootstrap starts Ninja again without the builder's job limit.
+        context.execute(["python3", "configure.py"], cwd=source)
+        context.execute(["/usr/bin/ninja", f"-j{context.build_threads}", "ninja"], cwd=source)
         context.execute(["install", "-Dm0755", "ninja", str(workspace / "bin/ninja")], cwd=source)
         context.build_done("ninja", ninja_version)
 

@@ -26,6 +26,17 @@ QUICK_MIRROR_SETTINGS = {
 }
 
 
+def pre_c23_cflags(context: BuildContext) -> dict[str, str]:
+    """CFLAGS override for a recipe whose C source is invalid under C23.
+
+    GCC 15 defaults to gnu23 while older GCC and Clang default to gnu17. Code
+    that defines its own `bool`, `true` or `false`, or calls a function
+    declared with an empty `()` list, breaks only under C23, so such a recipe
+    pins gnu17 here to build the same way on every supported host.
+    """
+    return {"CFLAGS": f"{context.env.get('CFLAGS', '')} -std=gnu17".strip()}
+
+
 def ensure_autotools(context: BuildContext, source: Path) -> None:
     """Produce a `configure` without running `autoupdate`.
 
@@ -70,7 +81,7 @@ def cmake_ninja_install(context: BuildContext, source: Path, build_dir: str, *op
         cwd=source,
     )
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir], cwd=source)
-    context.execute(["ninja", "-C", build_dir, "install"], cwd=source)
+    context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir, "install"], cwd=source)
 
 
 def meson_ninja_install(context: BuildContext, source: Path, build_dir: str, *options: str) -> None:
@@ -86,7 +97,7 @@ def meson_ninja_install(context: BuildContext, source: Path, build_dir: str, *op
         cwd=source,
     )
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir], cwd=source)
-    context.execute(["ninja", "-C", build_dir, "install"], cwd=source)
+    context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir, "install"], cwd=source)
 
 
 def pkgconfig_add_private_lib(context: BuildContext, pc_name: str, extra_lib: str) -> None:
@@ -290,6 +301,7 @@ def install_rustup(context: BuildContext) -> None:
         exit_code = context.runner.run_logged(
             [
                 "curl",
+                "--disable",
                 "--proto",
                 "=https",
                 "--proto-redir",
@@ -309,7 +321,8 @@ def install_rustup(context: BuildContext) -> None:
                 "--output",
                 str(installer),
                 "https://sh.rustup.rs",
-            ]
+            ],
+            download="rustup",
         )
         if exit_code != 0:
             installer.unlink(missing_ok=True)
@@ -367,6 +380,8 @@ def check_and_install_cargo_c(context: BuildContext) -> None:
         [
             "cargo",
             "install",
+            "--jobs",
+            str(context.build_threads),
             "--force",
             "--locked",
             "--root",

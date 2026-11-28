@@ -13,17 +13,6 @@ def install_core_libraries(context: BuildContext) -> None:
     context.logger.banner("Installing Core Libraries")
     workspace = context.workspace
 
-    yasm_version = context.fetch_version_if_enabled(
-        "yasm", lambda: find_git_repo(context.versions, "yasm/yasm")
-    )
-    if context.build("yasm", yasm_version):
-        source = context.download(
-            f"https://www.tortall.net/projects/yasm/releases/yasm-{yasm_version}.tar.gz",
-            f"yasm-{yasm_version}.tar.gz",
-        )
-        configure_make_install(context, source)
-        context.build_done("yasm", yasm_version)
-
     nasm_version = context.fetch_version_if_enabled("nasm", context.versions.nasm)
     if context.package_enabled("nasm") and nasm_version is None:
         raise BuildError("Failed to detect the NASM version; see the release-index error above.")

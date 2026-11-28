@@ -57,7 +57,6 @@ meson = true  # High-level build-system generator
 nasm = true  # Netwide x86/x86-64 assembler
 ninja = true  # Fast low-level build executor
 pkgconf = true  # pkg-config dependency resolver (pkgconf; freedesktop.org pkg-config fallback)
-yasm = true  # Modular x86/x86-64 assembler
 
 # Compression, parsing, allocation, and other foundational libraries
 brotli = false  # Brotli compression; the freetype build here disables its only use
@@ -180,10 +179,10 @@ udfread = true  # Universal Disk Format filesystem reader
 zenlib = true  # Utility library required by MediaInfoLib
 
 # Playback, capture, window systems, and visual output
-freeglut = false  # GLUT toolkit; FFmpeg's OpenGL device needs GL/GLX instead
+freeglut = false  # GLUT toolkit, independent of FFmpeg's legacy GL/GLX integration
 libcaca = true  # Color text and ASCII-art video output
 libv4l2 = true  # Video4Linux2 capture and device access
-opengl = true  # OpenGL video output
+opengl = true  # OpenGL integration on FFmpeg releases offering --enable-opengl
 sdl2 = true  # Window, audio, and input support required by ffplay
 xlib = true  # X11 and XCB screen capture
 

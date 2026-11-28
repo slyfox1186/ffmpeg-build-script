@@ -59,7 +59,7 @@ def load_dotenv(
     declared = {setting.name for setting in settings}
     values: dict[str, str] = {}
     warnings: list[str] = []
-    for number, raw in enumerate(text.splitlines(), start=1):
+    for number, raw in enumerate(text.split("\n"), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

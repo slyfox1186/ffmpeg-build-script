@@ -236,7 +236,7 @@ def safe_remove_tree(
         raise BuildError(f"Failed to remove bounded path '{resolved_target}': {error}") from error
 
 
-def is_exclusive_regular_file(path: Path) -> bool:
+def is_exclusive_regular_file(path: Path, *, raise_on_error: bool = False) -> bool:
     """True for a regular file that is neither a symlink nor multiply linked.
 
     A second hard link means another name for the same inode exists, so writing
@@ -244,7 +244,11 @@ def is_exclusive_regular_file(path: Path) -> bool:
     """
     try:
         file_stat = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        if raise_on_error:
+            raise BuildError(f"Unable to inspect '{path}': {error}") from error
         return False
     return stat.S_ISREG(file_stat.st_mode) and file_stat.st_nlink == 1
 

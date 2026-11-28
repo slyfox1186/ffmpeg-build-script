@@ -237,6 +237,8 @@ def parse_build_context(text: str) -> dict[str, str]:
         if "=" not in line:
             line = f"format={line}"
         key, _, value = line.partition("=")
+        if key in fields:
+            raise BuildError(f"Duplicate field '{key}' in the build-context record.")
         fields[key] = value
     return fields
 
@@ -338,11 +340,12 @@ def migratable_added_packages(
             raise ContextMismatch
         remaining.pop(key)
 
-    # Anything left over was recorded before and is absent now. A shrinking
-    # registry does not invalidate artifacts, but it is rare enough that a clean
-    # rebuild is the honest answer rather than a guess.
+    # Yasm was a build tool. Its retirement does not change the dependency ABI.
+    # Other unexplained removals still require a clean workspace.
     for key in remaining:
         if key == "format":
+            continue
+        if key == "package.yasm" and remaining[key] in ("true", "false"):
             continue
         if legacy_context and key in BUILD_CONTEXT_LEGACY_UNRECORDED_FIELDS:
             continue

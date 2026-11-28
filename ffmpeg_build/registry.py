@@ -104,7 +104,6 @@ GROUPS: tuple[Group, ...] = (
                 "pkg-config dependency resolver (pkgconf; freedesktop.org pkg-config fallback)",
                 kind=TOOL,
             ),
-            Package("yasm", "Modular x86/x86-64 assembler", kind=TOOL),
         ),
         title="Build tools",
     ),
@@ -680,7 +679,7 @@ GROUPS: tuple[Group, ...] = (
         (
             Package(
                 "freeglut",
-                "GLUT toolkit; FFmpeg's OpenGL device needs GL/GLX instead",
+                "GLUT toolkit, independent of FFmpeg's legacy GL/GLX integration",
                 default_enabled=False,
             ),
             Package(
@@ -699,7 +698,7 @@ GROUPS: tuple[Group, ...] = (
             ),
             Package(
                 "opengl",
-                "OpenGL video output",
+                "OpenGL integration on FFmpeg releases offering --enable-opengl",
                 kind=SYSTEM,
                 apt_packages=(),
                 ffmpeg_flags=("--enable-opengl",),

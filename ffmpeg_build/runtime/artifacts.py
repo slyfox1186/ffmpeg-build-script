@@ -100,7 +100,6 @@ FILE_ARTIFACTS: dict[str, Callable[[Path], bool]] = {
     "gpac-git": lambda workspace: (
         _executable(workspace, "bin/MP4Box") or _executable(workspace, "bin/gpac")
     ),
-    "yasm": lambda workspace: _executable(workspace, "bin/yasm"),
     "nasm": lambda workspace: _executable(workspace, "bin/nasm"),
     "giflib": lambda workspace: _any_file(workspace, "lib/libgif.a"),
     "libiconv": lambda workspace: _any_file(workspace, "lib/libiconv.a", "lib64/libiconv.a"),
@@ -141,24 +140,6 @@ FREEGLUT_MODULE_ALTERNATIVES = (("glut",), ("freeglut",))
 # below this directory, which the distribution links to its CA store.
 # `make install_sw` writes nothing here.
 OPENSSL_DIRECTORY = "/usr/lib/ssl"
-
-
-def libass_has_assembly_kernels(workspace: Path) -> bool:
-    """True when the workspace libass carries its NASM-built x86 kernels.
-
-    A libass configured with its `asm` feature off renders subtitles with the
-    C fallbacks. The archive names the kernels as global symbols
-    (`ass_add_bitmaps_avx2` since 0.13), so an archive without that name was
-    built without them and is rebuilt once at its recorded release.
-    """
-    for candidate in ("lib64/libass.a", "lib/libass.a"):
-        archive = workspace / candidate
-        if archive.is_file():
-            try:
-                return b"ass_add_bitmaps_avx2\0" in archive.read_bytes()
-            except OSError:
-                return False
-    return False
 
 
 def openssl_uses_system_directory(workspace: Path) -> bool:

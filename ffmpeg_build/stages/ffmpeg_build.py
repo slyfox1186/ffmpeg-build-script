@@ -36,6 +36,7 @@ _FILTER_ROW = re.compile(r"^ [.TSC]{2,3} ")
 # and the exact configure arguments that build was made with.
 INSTALL_RECEIPT_NAME = "ffmpeg.installed"
 CONFIGURE_RECEIPT_NAME = "ffmpeg.configured"
+STAGING_PREFIX = ".ffmpeg-install-"
 INSTALL_PREFIX = Path("/usr/local")
 INSTALLED_PROGRAMS = ("ffmpeg", "ffprobe", "ffplay")
 # Under the install prefix: the programs a promotion replaced, kept until the
@@ -527,82 +528,87 @@ class FFmpegStage:
         marker_file = context.marker_path("ffmpeg")
         ffplay_enabled = context.package_enabled("sdl2") and context.library_exists("sdl2")
         recorded_version = read_marker_version(marker_file)
-        planned: list[str] | None = None
-        # Read under the lock another build holds while it installs, so a
-        # half-installed tree is never taken for a mismatch or a match.
+        release_marker = f"n{ffmpeg_version}"
+        source = self._reuse_source(ffmpeg_version) if recorded_version == release_marker else None
+        planned = None
+        plan_error = None
+        if source is not None:
+            # A repair can plan again from the freshly extracted archive.
+            # Discard any feature requirements added by a failed probe.
+            required_symbols = context.required_symbols.copy()
+            try:
+                planned = self.plan_configure(source, ffplay_enabled)
+            except BuildError as error:
+                context.required_symbols = required_symbols
+                plan_error = error
+
+        # A different workspace can promote the same release with different features.
+        # Decide reuse and validate those exact programs in one prefix lock hold.
         with install_prefix_lock():
             installed_version = ffmpeg_installed_version()
-            programs_incomplete = (
-                installed_version != ffmpeg_version
-                or not os.access(INSTALL_PREFIX / "bin/ffprobe", os.X_OK)
-                or (ffplay_enabled and not os.access(INSTALL_PREFIX / "bin/ffplay", os.X_OK))
-            )
-            receipt_matches = (
-                recorded_version == f"n{ffmpeg_version}"
-                and not programs_incomplete
-                and self.installed_programs_match_receipt()
-            )
-        if installed_version:
-            self.logger.info(f"Installed FFmpeg version: '{installed_version}'.")
-        self.logger.info(f"Selected FFmpeg release: '{ffmpeg_version}'.")
-        if recorded_version == f"n{ffmpeg_version}":
-            if programs_incomplete:
-                self.logger.warn(
-                    "FFmpeg's build marker exists, but its required installed programs are "
-                    "incomplete; rebuilding."
+            if installed_version:
+                self.logger.info(f"Installed FFmpeg version: '{installed_version}'.")
+            self.logger.info(f"Selected FFmpeg release: '{ffmpeg_version}'.")
+            reason = None
+            if recorded_version == release_marker:
+                recorded_options = read_configure_receipt(context.packages / CONFIGURE_RECEIPT_NAME)
+                if (
+                    installed_version != ffmpeg_version
+                    or not os.access(INSTALL_PREFIX / "bin/ffprobe", os.X_OK)
+                    or (ffplay_enabled and not os.access(INSTALL_PREFIX / "bin/ffplay", os.X_OK))
+                ):
+                    reason = (
+                        "FFmpeg's build marker exists, but its required installed programs are "
+                        "incomplete; rebuilding."
+                    )
+                elif not self.installed_programs_match_receipt():
+                    reason = (
+                        "The FFmpeg programs in '/usr/local/bin' do not match this workspace's "
+                        "install receipt; rebuilding."
+                    )
+                elif recorded_options is None:
+                    reason = (
+                        "This workspace has no record of FFmpeg's configure options; rebuilding "
+                        "FFmpeg once to record them."
+                    )
+                elif plan_error is not None:
+                    raise plan_error
+                elif planned is not None and planned != recorded_options:
+                    changes = describe_option_changes(recorded_options, planned)
+                    reason = (
+                        "FFmpeg's configure options changed since it was built "
+                        f"({changes}); rebuilding."
+                    )
+            elif recorded_version is not None and not context.latest:
+                reason = (
+                    f"FFmpeg's marker '{recorded_version}' differs from '{release_marker}'. "
+                    "Rebuilding."
                 )
+            if reason:
+                self.logger.warn(reason)
                 context.invalidate("ffmpeg")
-            elif not receipt_matches:
-                self.logger.warn(
-                    "The FFmpeg programs in '/usr/local/bin' do not match this workspace's "
-                    "install receipt; rebuilding."
-                )
-                context.invalidate("ffmpeg")
-            else:
-                planned = self._changed_configuration(ffmpeg_version, ffplay_enabled)
-                if planned is not None:
-                    context.invalidate("ffmpeg")
 
-        if context.build("ffmpeg", f"n{ffmpeg_version}"):
-            self._configure_build_install(ffmpeg_version, ffplay_enabled, planned)
-        else:
-            with install_prefix_lock():
+            if not context.build("ffmpeg", release_marker):
+                if planned is None:
+                    self.logger.warn(
+                        f"Unable to obtain the FFmpeg {ffmpeg_version} source to check its "
+                        "configure options; keeping the existing build."
+                    )
                 self.validate_installation(ffmpeg_version, ffplay_enabled)
+                return
 
-    def _changed_configuration(self, ffmpeg_version: str, ffplay_enabled: bool) -> list[str] | None:
-        """This run's configure arguments when they differ from the receipt's.
+        if recorded_version == release_marker and source is None:
+            raise BuildError(f"Cannot rebuild FFmpeg {ffmpeg_version}: its source is unavailable.")
+        self._configure_build_install(ffmpeg_version, ffplay_enabled, planned)
 
-        The marker and install receipt prove what was installed, not that this
-        run's probes would configure the same FFmpeg: a system library or a
-        CUDA toolkit installed since then changes the arguments.
-        """
+    def _reuse_source(self, ffmpeg_version: str) -> Path | None:
+        """Locate or extract the release before taking the shared installation lock."""
         context = self.context
         url, name = ffmpeg_source_archive(ffmpeg_version)
         source_directory = context.packages / archive_output_directory(name)
-        if not (source_directory / "configure").is_file():
-            obtained = context.downloader.try_download(url, name)
-            if obtained is None:
-                self.logger.warn(
-                    f"Unable to obtain the FFmpeg {ffmpeg_version} source to check its configure "
-                    "options; keeping the existing build."
-                )
-                return None
-            source_directory = obtained
-        planned = self.plan_configure(source_directory, ffplay_enabled)
-        recorded = read_configure_receipt(context.packages / CONFIGURE_RECEIPT_NAME)
-        if recorded is None:
-            self.logger.warn(
-                "This workspace has no record of FFmpeg's configure options; rebuilding FFmpeg "
-                "once to record them."
-            )
-            return planned
-        if recorded == planned:
-            return None
-        self.logger.warn(
-            "FFmpeg's configure options changed since it was built "
-            f"({describe_option_changes(recorded, planned)}); rebuilding."
-        )
-        return planned
+        if (source_directory / "configure").is_file():
+            return source_directory
+        return context.downloader.try_download(url, name)
 
     def plan_configure(self, source_directory: Path, ffplay_enabled: bool) -> list[str]:
         """The exact arguments this run passes to the release's configure.
@@ -711,7 +717,7 @@ class FFmpegStage:
 
         context.make(build_directory)
         staging_root = Path(
-            tempfile.mkdtemp(prefix=f".ffmpeg-install-{ffmpeg_version}.", dir=context.packages)
+            tempfile.mkdtemp(prefix=f"{STAGING_PREFIX}{ffmpeg_version}.", dir=context.packages)
         )
         context.register_temporary_path(staging_root)
         staged_prefix = staging_root / "usr/local"
@@ -827,7 +833,14 @@ class FFmpegStage:
             ("libflite", ("flite/flite.h",), "--enable-libflite"),
         )
         for key, headers, option in header_gated:
-            if enabled(key) and any(context.header_exists(header) for header in headers):
+            if not enabled(key):
+                continue
+            if key == "opengl" and not re.search(
+                r"(?m)^[ \t]*--enable-opengl(?:[ \t]|$)", configure_help
+            ):
+                self.logger.info("This FFmpeg release has no --enable-opengl option; skipping it.")
+                continue
+            if any(context.header_exists(header) for header in headers):
                 self._require(detected, option)
 
         if context.nonfree_and_gpl:
