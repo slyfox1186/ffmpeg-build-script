@@ -27,8 +27,9 @@ from ..runtime.logging import Logger, format_duration
 from ..runtime.paths import DirectoryLock, safe_remove_tree
 from ..runtime.state import publish_atomically, read_marker_version
 
-_VERSION_LINE = re.compile(r"^(?P<tool>\w+) version n?(?P<version>[0-9]+(?:\.[0-9]+){1,3})")
-_CODEC_ROW = re.compile(r"^ [A-Z.]{6} ")
+_VERSION_LINE = re.compile(r"^(?P<tool>\w+) version n?(?P<version>[0-9]+(?:\.[0-9]+){1,3})(?=\s|$)")
+# Both listings print the same flags in their legend, with "=" in the name column.
+_CODEC_ROW = re.compile(r"^ [VASDT?][A-Z.]{5} [^\s=]+(?:\s|$)")
 # FFmpeg 8.0 and later print two filter flags (timeline, slice threading);
 # 7.1 added a third for command support. Legend lines start with two spaces.
 _FILTER_ROW = re.compile(r"^ [.TSC]{2,3} ")
@@ -213,7 +214,7 @@ def ffmpeg_installed_version(binary: Path = INSTALL_PREFIX / "bin/ffmpeg") -> st
     if completed.returncode != 0:
         return None
     match = _VERSION_LINE.match(completed.stdout.split("\n", 1)[0])
-    return match.group("version") if match else None
+    return match.group("version") if match and match.group("tool") == "ffmpeg" else None
 
 
 class FFmpegStage:

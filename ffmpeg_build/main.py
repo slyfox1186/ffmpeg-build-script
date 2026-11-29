@@ -143,10 +143,6 @@ def _folder_label(path: Path, repository: Path) -> str:
     return f"{path.relative_to(repository) if path.is_relative_to(repository) else path}/"
 
 
-def is_legacy_root(path: Path, repository: Path) -> bool:
-    return path.parent == repository and path.name in LEGACY_BUILD_ROOT_NAMES
-
-
 def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[Path]) -> str:
     """A short table of what a yes to the cleanup prompt deletes, one row per folder.
 
@@ -573,51 +569,62 @@ class Orchestrator:
 
     # -- actions ---------------------------------------------------------
 
-    def _leftover_artifacts(self) -> list[Path]:
-        """Directories a build and its tooling leave in the checkout.
-
-        The build root is removed separately. Everything named here is produced
-        by running this project or is a regenerable tool cache, and none of it
-        is tracked by the repository. Only the checkout is swept: the directory
-        the user happened to run from may be full of files that are not ours.
-        """
+    def _cache_folders(self) -> list[Path]:
+        """Find outermost checkout caches that can be swept without removing a build root."""
         repository = canonicalize(self.repo_root)
-        selected_root = canonicalize(self.build_root)
-        candidates = [repository / name for name in LEFTOVER_ARTIFACT_NAMES]
-        candidates.extend(sorted(repository.glob("*.egg-info")))
-        # Bytecode caches appear beside every package that has been imported.
-        # The walk never enters a build root: the selected one is removed
-        # separately, and any other belongs to a build whose lock this cleanup
-        # does not hold. os.walk does not follow symlinked directories.
-        for directory, subdirectories, _files in os.walk(repository):
-            parent = Path(directory)
-            descend: list[str] = []
-            for name in sorted(subdirectories):
-                path = parent / name
-                if name == "__pycache__":
-                    candidates.append(path)
-                elif not (
-                    name == ".git"
-                    or path == selected_root
-                    or os.path.lexists(path / BUILD_ROOT_MARKER_NAME)
-                ):
-                    descend.append(name)
-            subdirectories[:] = descend
-        candidates.extend(
-            repository / legacy
-            for legacy in LEGACY_BUILD_ROOT_NAMES
-            if repository / legacy != selected_root and _legacy_root_is_ours(repository / legacy)
-        )
-        targets: list[Path] = []
-        for candidate in candidates:
-            if not candidate.is_dir() or candidate.is_symlink() or candidate in targets:
+        selected = canonicalize(self.build_root)
+        protected = {selected, *selected.parents}
+        candidates: list[Path] = []
+
+        def keep_unreadable(error: OSError) -> None:
+            # An unreadable subtree could contain a marked workspace.
+            path = Path(error.filename)
+            protected.add(path)
+            protected.update(path.parents)
+
+        try:
+            device = repository.stat().st_dev
+        except OSError:
+            return []
+        for directory, subdirectories, files in os.walk(repository, onerror=keep_unreadable):
+            path = Path(directory)
+            try:
+                same_device = path.stat().st_dev == device
+            except OSError:
+                same_device = False
+            if (
+                not same_device
+                or path == selected
+                or path.name == ".git"
+                or BUILD_ROOT_MARKER_NAME in files
+                or BUILD_ROOT_MARKER_NAME in subdirectories
+            ):
+                protected.add(path)
+                protected.update(path.parents)
+                subdirectories.clear()
                 continue
-            targets.append(candidate)
-        return targets
+            if path.name == "__pycache__" or (
+                path.parent == repository
+                and (path.name in LEFTOVER_ARTIFACT_NAMES or path.name.endswith(".egg-info"))
+            ):
+                candidates.append(path)
+
+        # The walk visits parents first. Removing a cache also removes its nested caches.
+        targets: set[Path] = set()
+        for path in candidates:
+            if path not in protected and targets.isdisjoint(path.parents):
+                targets.add(path)
+        return sorted(targets)
 
     def _old_roots(self) -> list[Path]:
         repository = canonicalize(self.repo_root)
-        return [path for path in self._leftover_artifacts() if is_legacy_root(path, repository)]
+        selected = canonicalize(self.build_root)
+        candidates = (repository / name for name in LEGACY_BUILD_ROOT_NAMES)
+        return [
+            path
+            for path in candidates
+            if not selected.is_relative_to(path) and _legacy_root_is_ours(path)
+        ]
 
     def _keeps_caches(self) -> bool:
         """Whether `BYPASS_CACHE_DELETE`, from the environment or `.env`, keeps them."""
@@ -643,9 +650,7 @@ class Orchestrator:
         tidying up must not fail a finished build.
         """
         repository = canonicalize(self.repo_root)
-        caches = [
-            path for path in self._leftover_artifacts() if not is_legacy_root(path, repository)
-        ]
+        caches = self._cache_folders()
         if not caches or self._keeps_caches():
             return
         size = _combined_size(caches)
@@ -673,21 +678,22 @@ class Orchestrator:
                 if not lock.acquire():
                     self.logger.warn(f"Leaving '{target}' in place: another build is using it.")
                     continue
+                lock.assert_current()
                 if not _legacy_root_is_ours(target):
                     continue
                 safe_remove_tree(target, repository, last_entry=BUILD_ROOT_MARKER_NAME)
             self.logger.info(f"Deleted the old build folder '{target}'.")
 
     def cleanup(self) -> None:
-        self._sweep_caches()
         root = self.build_root
+        resolved = canonicalize(root)
+        repository = canonicalize(self.repo_root)
+        assert_safe_build_root(resolved, repository)
+        self._sweep_caches()
         if not root.exists():
             self.logger.info(f"There is no build folder to delete at '{root}'.")
             self._clean_leftovers_only()
             return
-        resolved = canonicalize(root)
-        repository = canonicalize(self.repo_root)
-        assert_safe_build_root(resolved, repository)
 
         # A build already holds this directory lock through all stages. Opening
         # another descriptor here would contend with our own lock on success.
@@ -720,7 +726,8 @@ class Orchestrator:
                     f"'{resolved}'."
                 )
                 return
-            self.logger.info(cleanup_summary(repository, resolved, self._old_roots()))
+            old_roots = self._old_roots()
+            self.logger.info(cleanup_summary(repository, resolved, old_roots))
             if not self._confirm_deletion():
                 return
             try:
@@ -734,8 +741,7 @@ class Orchestrator:
             self.logger.log_file = None
             self.runner.log_file = None
             self.logger.info(f"Deleted the build folder '{resolved}'.")
-            # Re-read: removing the build root can itself clear entries.
-            self._remove_old_roots(self._old_roots())
+            self._remove_old_roots(old_roots)
         finally:
             if owns_lock:
                 lock.release()
@@ -762,12 +768,12 @@ class Orchestrator:
                 choice = self.logger.prompt("Delete these folders? (yes/no): ")
             except EOFError:
                 print()
-                self.logger.info("No cleanup response received; nothing was deleted.")
+                self.logger.info("No cleanup response received. Build folders were kept.")
                 return False
             if choice.strip().lower() in ("y", "yes"):
                 return True
             if choice.strip().lower() in ("n", "no"):
-                self.logger.info("Nothing was deleted.")
+                self.logger.info("Build folders were kept.")
                 return False
             self.logger.warn("Invalid input. Please enter 'yes' or 'no'.")
 

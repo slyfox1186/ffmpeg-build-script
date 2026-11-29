@@ -449,10 +449,11 @@ class SystemSetup:
             request.require("libaom-dev")
         if not enabled("libogg") and (enabled("vorbis") or enabled("libtheora")):
             request.require("libogg-dev")
-        if not enabled("gmp") and (enabled("gnutls") or enabled("nettle")):
-            request.require("libgmp-dev")
-        if not enabled("nettle") and enabled("gnutls"):
-            request.require("nettle-dev")
+        if not (context.nonfree_and_gpl and enabled("openssl")):
+            if not enabled("gmp") and (enabled("gnutls") or enabled("nettle")):
+                request.require("libgmp-dev")
+            if not enabled("nettle") and enabled("gnutls"):
+                request.require("nettle-dev")
         if enabled("fontconfig"):
             if not enabled("libxml2"):
                 request.require("libxml2-dev")
@@ -478,8 +479,6 @@ class SystemSetup:
                 request.require("libserd-dev")
             if not enabled("zix"):
                 request.require("libzix-dev")
-            if not enabled("sord"):
-                request.require("libsord-dev")
             if not enabled("sratom"):
                 request.require("libsratom-dev")
         if enabled("sord"):
@@ -487,6 +486,8 @@ class SystemSetup:
                 request.require("libserd-dev")
             if not enabled("zix"):
                 request.require("libzix-dev")
+        if (enabled("lilv") or enabled("sratom")) and not enabled("sord"):
+            request.require("libsord-dev")
         if enabled("sratom"):
             if not enabled("lv2-git"):
                 request.require("lv2-dev")

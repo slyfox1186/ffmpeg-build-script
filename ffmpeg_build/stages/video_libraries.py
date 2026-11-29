@@ -263,11 +263,11 @@ def install_video_libraries(context: BuildContext) -> None:
         source = packages / "gpac-git"
         sdl_options: list[str] = []
         if context.package_enabled("sdl2") and os.access(workspace / "bin/sdl2-config", os.X_OK):
-            sdl_options.append(f"--sdl-cfg={workspace}/bin/sdl2-config")
+            sdl_options.append(f"--sdl-cfg={workspace}/bin")
         elif context.package_enabled("sdl2"):
             system_sdl_config = context.runner.which("sdl2-config")
             if system_sdl_config is not None:
-                sdl_options.append(f"--sdl-cfg={system_sdl_config}")
+                sdl_options.append(f"--sdl-cfg={Path(system_sdl_config).parent}")
         # --use-ogg=no prevents symbol conflicts with libogg.a: GPAC carries an
         # internal Ogg implementation. The remaining optional libraries are left
         # for configure to discover rather than claimed as nonexistent "local"

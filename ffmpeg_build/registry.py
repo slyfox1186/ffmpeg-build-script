@@ -877,6 +877,7 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     Requirement("sord", "zix", "zix-0", "a system Zix development package"),
     Requirement("sratom", "lv2-git", "lv2", "system LV2 headers"),
     Requirement("sratom", "serd", "serd-0", "a system Serd development package"),
+    Requirement("sratom", "sord", "sord-0", "a system Sord development package"),
     Requirement("lilv", "lv2-git", "lv2", "system LV2 headers"),
     Requirement("lilv", "serd", "serd-0", "a system Serd development package"),
     Requirement("lilv", "zix", "zix-0", "a system Zix development package"),
@@ -887,19 +888,21 @@ REQUIREMENTS: tuple[Requirement, ...] = (
     Requirement("libdvdnav", "libdvdread", "dvdread", "a system libdvdread development package"),
 )
 
-# (consumer, producer) links that are not selection requirements: the consumer
-# picks the producer up when it is enabled and built first. libheif enables
-# each workspace codec only when it was built (libheif.pc then lists aom, rav1e
-# and x265; dav1d comes from APT), gpac probes for and links -ljpeg and -lpng,
-# and libpng and libmysofa link the workspace zlib.
+# (consumer, producer) links used when both are available. These affect rebuilds
+# after a workspace dependency changes without making it a selection requirement.
 LINKED_WHEN_ENABLED: tuple[tuple[str, str], ...] = (
     ("libheif", "av1-git"),
     ("libheif", "rav1e"),
     ("libheif", "x265"),
+    ("gpac-git", "freetype"),
     ("gpac-git", "libjpeg-turbo"),
     ("gpac-git", "libpng"),
+    ("gpac-git", "sdl2"),
     ("libpng", "zlib"),
     ("libmysofa", "zlib"),
+    ("libtiff", "libzstd"),
+    ("libtiff", "zlib"),
+    ("sdl2", "libiconv"),
 )
 
 # Rules that can be evaluated without probing the host run before the first

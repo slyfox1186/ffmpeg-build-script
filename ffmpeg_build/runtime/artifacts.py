@@ -101,7 +101,9 @@ FILE_ARTIFACTS: dict[str, Callable[[Path], bool]] = {
         _executable(workspace, "bin/MP4Box") or _executable(workspace, "bin/gpac")
     ),
     "nasm": lambda workspace: _executable(workspace, "bin/nasm"),
-    "giflib": lambda workspace: _any_file(workspace, "lib/libgif.a"),
+    "giflib": lambda workspace: (
+        (workspace / "lib/libgif.a").is_file() and (workspace / "include/gif_lib.h").is_file()
+    ),
     "libiconv": lambda workspace: _any_file(workspace, "lib/libiconv.a", "lib64/libiconv.a"),
     "gmp": lambda workspace: _any_file(workspace, "lib/libgmp.a", "lib64/libgmp.a"),
     "libtheora": lambda workspace: _any_file(

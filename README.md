@@ -631,7 +631,9 @@ Every source recipe discovers releases from upstream tags or release indexes;
 there are no fixed release-version fallbacks. Git packages select stable release
 tags and verify the checked-out commit, including annotated tags. x264 uses
 upstream's `stable` branch because it does not publish ordinary release tags;
-SDL2 stays within the SDL2 API family.
+SDL2 stays within the SDL2 API family. When SDL2 is selected, the GPAC recipe
+passes the directory containing `sdl2-config` to GPAC. GPAC enables SDL output
+when its static link probe succeeds.
 The workspace `pkg-config` is pkgconf at its newest release, downloaded as the
 uploaded `.tar.xz` and otherwise as the tag snapshot of the same version. It is
 built with Meson when the release declares Meson's search-path option, and with
@@ -671,8 +673,9 @@ System integrations use the distribution's APT packages; their versions follow
 the configured distribution repositories. `All` selects every package and
 reuses completed builds; `SKIP ... already built` means reuse, not deselection.
 Missing installed artifacts are repaired from the recorded release or matching
-Git checkout. LAME and SVT-AV1 archives must also pass a static link check before
-reuse, so incomplete dependencies or incompatible LTO objects trigger a repair.
+Git checkout. For example, giflib is repaired if either its static archive or
+its public header is missing. LAME and SVT-AV1 archives must also pass a static
+link check before reuse, so incomplete dependencies or incompatible LTO objects trigger a repair.
 Meson is reused only while its launcher still runs, so a host Python upgrade
 that strands its virtual environment rebuilds it in a fresh one.
 LAME builds its encoder without the optional mpg123 decoder; SVT-AV1 builds
@@ -720,7 +723,8 @@ script's directory.
 A successful build ends by calling cleanup. It first deletes the temporary
 cache folders inside the checkout (`ffbuild/`, `__pycache__/`, `.mypy_cache/`,
 `.pytest_cache/`, `.ruff_cache/`, `*.egg-info/`) without asking, since they are
-recreated automatically when needed; the scan never enters a build root.
+recreated automatically when needed. Cleanup keeps caches that contain the
+selected build root, another marked build root, or a directory it cannot inspect.
 `BYPASS_CACHE_DELETE=true`, in the [settings file](#settings-file-env) or in
 the environment, keeps them for developers of this repository. Cleanup then
 interactively offers to delete the build root. Answer no to keep the
@@ -728,8 +732,8 @@ sources and workspace for a later incremental build; either answer ends with a
 pointer to the project repository. Before asking, cleanup lists what a yes
 deletes, with sizes and what each item is: the build root, and old
 `packages/`, `workspace/` and `ffmpeg-build-script/` build folders from earlier
-versions of this script when they are this project's own. `--cleanup` does the
-same. The FFmpeg installed under `/usr/local`, tracked files, config files,
+versions of this script when they are this project's own. Confirmation applies
+only to the listed folders. `--cleanup` follows the same sequence. The FFmpeg installed under `/usr/local`, tracked files, config files,
 `.git/` and anything symlinked are never touched.
 
 A custom, non-empty directory must already contain this project's
@@ -769,8 +773,11 @@ line separator inside a comment is part of the comment.
 With a config file, omitted package keys are disabled; the file is an explicit
 allowlist. CLI opt-ins such as `--latest` and `--enable-gpl-and-non-free` take
 precedence over a corresponding `false` build setting.
-The licensing switch authorizes those components; it does not override
-`[packages]` entries that remain `false`.
+Package selections set to `false` stay disabled in GPL/non-free mode.
+When GPL/non-free mode and OpenSSL are both selected, the builder skips the
+GnuTLS stack and its host development packages. Selecting Sratom with the Sord
+source build disabled requests the system Sord development package. The selected
+Sratom release checks its required Sord version during configuration.
 
 Start from [example.toml](./example.toml), which lists every supported package
 key, and save changes in `custom.toml`. The build context records compiler and
@@ -1055,7 +1062,8 @@ After the full build, the script itself verifies:
 
 - `ffmpeg`, `ffprobe`, and, when enabled, `ffplay` exist under `/usr/local/bin`;
 - every required program reports the selected release and exits successfully;
-- FFmpeg reports non-empty encoder and decoder registries;
+- FFmpeg lists at least one named encoder and one named decoder. The validation
+  and the final counts exclude the legend printed above each list;
 - every automatically requested external FFmpeg integration remained enabled
   after configure;
 - requested `ffmpeg`, `ffprobe`, and (when SDL2 is available) `ffplay` targets
