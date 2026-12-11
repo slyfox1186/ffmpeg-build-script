@@ -16,6 +16,7 @@ from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
 from ..runtime.exec import strip_workspace_entries
 from ..runtime.fetchers import (
+    FREEDESKTOP_PKG_CONFIG_GIT,
     FREEDESKTOP_SOURCE,
     PKGCONF_SOURCE,
     ResolvedVersion,
@@ -296,10 +297,24 @@ def _download_pkg_config(context: BuildContext, provider: str, version: str) -> 
     # Every attempt here has another behind it, so none may stall the build.
     with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
         if provider == FREEDESKTOP_SOURCE:
-            return context.downloader.try_download(
-                f"{FREEDESKTOP_PKG_CONFIG_ARCHIVES}/{version}/pkg-config-{version}.tar.bz2",
-                f"pkg-config-{version}.tar.bz2",
+            name = f"pkg-config-{version}"
+            source = context.downloader.try_download(
+                f"{FREEDESKTOP_PKG_CONFIG_ARCHIVES}/{version}/{name}.tar.bz2",
+                f"{name}.tar.bz2",
             )
+            if source is not None:
+                return source
+            context.logger.warn(
+                f"Archive unavailable; trying the official Git repository at {version}."
+            )
+            commit = context.cloner.clone(
+                FREEDESKTOP_PKG_CONFIG_GIT,
+                name,
+                "pinned",
+                expected_commit=version,
+                timeout=context.downloader.settings.max_time,
+            )
+            return context.packages / name if commit is not None else None
         # The uploaded release ships a generated configure and is the smallest
         # archive; older releases were never uploaded, so the tag snapshot follows.
         source = context.downloader.try_download(

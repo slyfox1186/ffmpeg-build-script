@@ -22,7 +22,7 @@ from .paths import safe_remove_tree
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 
-CLONE_MODES = ("shallow", "recurse")
+CLONE_MODES = ("shallow", "recurse", "pinned")
 
 
 class GitCloner:
@@ -75,6 +75,7 @@ class GitCloner:
         *,
         reference: str | None = None,
         expected_commit: str | None = None,
+        timeout: int | None = None,
     ) -> str | None:
         """Clone and publish a snapshot, returning the checked-out commit."""
         if not repository_url.startswith("https://") or any(
@@ -102,6 +103,15 @@ class GitCloner:
             arguments += ["--depth", "1"]
         elif mode == "recurse":
             arguments += ["--depth", "1", "--recurse-submodules", "--shallow-submodules"]
+        else:
+            if (
+                reference is not None
+                or expected_commit is None
+                or not _COMMIT.fullmatch(expected_commit)
+            ):
+                raise BuildError("A pinned clone requires a full commit ID and no branch or tag.")
+            # A recorded commit can predate every current branch tip.
+            arguments.append("--no-checkout")
         if reference is not None:
             arguments += ["--branch", reference]
         arguments += ["--", repository_url]
@@ -119,7 +129,7 @@ class GitCloner:
             status = self.runner.run_logged(
                 [*arguments, str(clone_directory)],
                 env_overrides=environment,
-                timeout=self.clone_timeout,
+                timeout=self.clone_timeout if timeout is None else min(self.clone_timeout, timeout),
                 download=repository_name,
             )
             if status == 0:
@@ -130,6 +140,17 @@ class GitCloner:
         else:
             self.logger.warn(f"Failed to clone '{repository_url}' after {attempts} attempts.")
             return None
+
+        if mode == "pinned":
+            assert expected_commit is not None
+            status = self.runner.run_logged(
+                ["git", "checkout", "--quiet", "--detach", expected_commit, "--"],
+                cwd=clone_directory,
+                timeout=self.operation_timeout,
+            )
+            if status != 0:
+                self._discard(clone_parent)
+                return None
 
         actual_commit = self.local_head(clone_directory)
         if actual_commit is None or (

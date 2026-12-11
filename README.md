@@ -643,6 +643,8 @@ release can be found, freedesktop.org pkg-config is built from its newest
 available), and the commit is recorded as the version. The GLib availability
 check and configure both exclude workspace metadata. The fallback regenerates
 configure with the distribution Autotools and their matching libtool macros.
+If the freedesktop archive is unavailable or invalid, the builder checks out and
+verifies that same commit from the official Git repository before compiling.
 The fallback does not
 apply `Cflags.private` and matches field names such as `Libs.private` case
 sensitively, so it can omit flags pkgconf emits. When a recorded
