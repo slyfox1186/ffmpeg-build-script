@@ -379,17 +379,27 @@ def _build_pkgconf(context: BuildContext, source: Path) -> None:
 
 
 def _build_freedesktop_pkg_config(context: BuildContext, source: Path, commit: str) -> None:
-    """Build freedesktop pkg-config against the host GLib.
+    """
+    Build freedesktop pkg-config against the host GLib.
 
     Its bundled 2013 GLib no longer compiles with current GCC or Clang, so the
     host's development package is required instead.
     """
-    if not context.runner.probe(["/usr/bin/pkgconf", "--exists", "glib-2.0"]):
+    workspace = context.workspace
+    host_env = {
+        "PKG_CONFIG_PATH": strip_workspace_entries(
+            context.env.get("PKG_CONFIG_PATH", ""), workspace, ":"
+        ),
+        "CPPFLAGS": strip_workspace_entries(context.env.get("CPPFLAGS", ""), workspace),
+        "LDFLAGS": strip_workspace_entries(context.env.get("LDFLAGS", ""), workspace),
+    }
+    if context.runner.capture(
+        ["/usr/bin/pkgconf", "--exists", "glib-2.0"], env_overrides=host_env
+    ).returncode:
         raise BuildError(
             "freedesktop pkg-config needs the host GLib development files; "
             "install 'libglib2.0-dev' and retry."
         )
-    workspace = context.workspace
     context.logger.info(f"pkgconf: building freedesktop pkg-config at commit {commit[:12]}.")
     # The bundled GLib's m4 macros clash with the host's glib-gettext.m4, and
     # that subproject is never configured here.
@@ -403,13 +413,7 @@ def _build_freedesktop_pkg_config(context: BuildContext, source: Path, commit: s
         f"--with-system-include-path={SYSTEM_INCLUDE_PATH}",
         f"--with-system-library-path={SYSTEM_LIBRARY_PATH}",
         "PKG_CONFIG=/usr/bin/pkgconf",
-        env_overrides={
-            "PKG_CONFIG_PATH": strip_workspace_entries(
-                context.env.get("PKG_CONFIG_PATH", ""), workspace, ":"
-            ),
-            "CPPFLAGS": strip_workspace_entries(context.env.get("CPPFLAGS", ""), workspace),
-            "LDFLAGS": strip_workspace_entries(context.env.get("LDFLAGS", ""), workspace),
-        },
+        env_overrides=host_env,
     )
 
 

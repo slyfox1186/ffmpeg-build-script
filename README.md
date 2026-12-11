@@ -640,7 +640,8 @@ built with Meson when the release declares Meson's search-path option, and with
 Autotools before that. When neither pkgconf archive can be downloaded, or no
 release can be found, freedesktop.org pkg-config is built from its newest
 `HEAD` commit against the host GLib (`libglib2.0-dev`, installed when
-available), and the commit is recorded as the version. The fallback does not
+available), and the commit is recorded as the version. The GLib availability
+check and configure both exclude workspace metadata. The fallback does not
 apply `Cflags.private` and matches field names such as `Libs.private` case
 sensitively, so it can omit flags pkgconf emits. When a recorded
 implementation's source is unavailable during a repair, the other one is
