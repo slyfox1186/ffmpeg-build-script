@@ -37,7 +37,9 @@ checks that the static archive defines the assembly kernel. libsndfile 1.2.2
 uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
 [Upstream libsndfile fix](https://github.com/libsndfile/libsndfile/commit/2251737b3b175925684ec0d37029ff4cb521d302)
 
-## Latest changes (since 8.1.0)
+## Changes in 8.1.1
+
+Compatible 8.1.0 workspaces keep their built dependencies and reconfigure FFmpeg once.
 
 - **libass keeps its assembly kernels.** The recipe disabled every optional
   feature, which also switched off libass's NASM-built x86 code, so subtitle
@@ -338,7 +340,7 @@ and building prerequisites of Ninja install targets.
 
 ```text
 
-FFmpeg Build Script 8.1.0
+FFmpeg Build Script 8.1.1
 
 Usage: python3 build-ffmpeg.py <action> [options]
 
