@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tarfile
 from pathlib import Path
 
 from ..runtime.buildsys import CMAKE_NO_PACKAGE_REGISTRY_OPTIONS
@@ -19,6 +20,7 @@ from ..runtime.host import march
 from ..runtime.paths import safe_remove_tree
 from ..runtime.state import read_marker_version
 from ..runtime.versioncmp import version_compare
+from ..runtime.versions import is_full_commit
 from .helpers import (
     QUICK_MIRROR_SETTINGS,
     check_and_install_cargo_c,
@@ -38,8 +40,8 @@ def install_video_libraries(context: BuildContext) -> None:
     workspace = context.workspace
     packages = context.packages
 
-    av1_commit = context.git_snapshot("https://aomedia.googlesource.com/aom", "av1-git")
-    if context.build("av1-git", av1_commit):
+    av1_commit = context.build_git("https://aomedia.googlesource.com/aom", "av1-git")
+    if av1_commit is not None:
         cmake_ninja_install(
             context,
             packages / "av1-git",
@@ -126,10 +128,8 @@ def install_video_libraries(context: BuildContext) -> None:
         context.build_done("rav1e", rav1e_version)
     context.append_configure_options_if_enabled("rav1e", "--enable-librav1e")
 
-    zimg_commit = context.git_snapshot(
-        "https://github.com/sekrit-twc/zimg.git", "zimg-git", "recurse"
-    )
-    if context.build("zimg-git", zimg_commit):
+    zimg_commit = context.build_git("https://github.com/sekrit-twc/zimg.git", "zimg-git", "recurse")
+    if zimg_commit is not None:
         source = packages / "zimg-git"
         ensure_autotools(context, source)
         configure_make_install(context, source, "--with-pic", "--disable-shared", "--enable-static")
@@ -243,8 +243,8 @@ def install_video_libraries(context: BuildContext) -> None:
     # install or create an Ant prefix for a disabled ancillary tool.
     if context.package_enabled("ant-git"):
         set_ant_path(context)
-        ant_commit = context.git_snapshot("https://github.com/apache/ant.git", "ant-git")
-        if context.build("ant-git", ant_commit):
+        ant_commit = context.build_git("https://github.com/apache/ant.git", "ant-git")
+        if ant_commit is not None:
             source = packages / "ant-git"
             context.execute(["chmod", "-R", "u+rwX,go+rX", str(workspace / "ant")])
             context.execute(["sh", "build.sh", "install-lite"], cwd=source)
@@ -258,8 +258,8 @@ def install_video_libraries(context: BuildContext) -> None:
     if context.nonfree_and_gpl:
         _install_gpl_video(context)
 
-    gpac_commit = context.git_snapshot("https://github.com/gpac/gpac.git", "gpac-git")
-    if context.build("gpac-git", gpac_commit):
+    gpac_commit = context.build_git("https://github.com/gpac/gpac.git", "gpac-git")
+    if gpac_commit is not None:
         source = packages / "gpac-git"
         sdl_options: list[str] = []
         if context.package_enabled("sdl2") and os.access(workspace / "bin/sdl2-config", os.X_OK):
@@ -310,10 +310,10 @@ def install_video_libraries(context: BuildContext) -> None:
 
     _install_vapoursynth(context)
 
-    libgav1_commit = context.git_snapshot(
+    libgav1_commit = context.build_git(
         "https://chromium.googlesource.com/codecs/libgav1", "libgav1-git"
     )
-    if context.build("libgav1-git", libgav1_commit):
+    if libgav1_commit is not None:
         cmake_ninja_install(
             context,
             packages / "libgav1-git",
@@ -624,6 +624,14 @@ def _download_x265(context: BuildContext, release: str) -> tuple[Path, str | Non
     Returns the source tree and the release's commit when known.
     """
     resolver = context.versions.resolver
+    for suffix in ("bz2", "gz"):
+        filename = f"x265-{release}.tar.{suffix}"
+        cached = context.downloader.try_cached(filename)
+        if cached is not None:
+            # git archive embeds the source commit in the global pax header.
+            with tarfile.open(context.packages / filename) as archive:
+                archived_commit = archive.pax_headers.get("comment", "")
+            return cached, archived_commit if is_full_commit(archived_commit) else None
     commit = resolver.remote_head_commit(X265_BITBUCKET_GIT, f"refs/tags/{release}")
     if commit is None:
         context.logger.info(f"x265: Bitbucket has no {release} tag; downloading from GitHub.")

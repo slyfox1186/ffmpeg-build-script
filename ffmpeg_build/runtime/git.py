@@ -22,7 +22,7 @@ from .paths import safe_remove_tree
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 
-CLONE_MODES = ("shallow", "recurse", "pinned")
+CLONE_MODES = ("shallow", "recurse", "pinned", "pinned-recurse", "cached")
 
 
 class GitCloner:
@@ -48,6 +48,8 @@ class GitCloner:
         self._unregister = unregister_temporary or (lambda _path: None)
 
     def local_head(self, directory: Path) -> str | None:
+        if directory.is_symlink():
+            return None
         completed = self.runner.capture(
             [
                 "git",
@@ -66,6 +68,59 @@ class GitCloner:
         # Git prints the verified local .git directory or gitfile target, then the commit.
         commit = completed.stdout.rstrip("\n").rsplit("\n", 1)[-1]
         return commit if _COMMIT.fullmatch(commit) else None
+
+    def recursive_checkout_ready(self, source: Path) -> bool:
+        """Require the recorded submodule commits and intact tracked sources."""
+        result = self.runner.capture(
+            ["git", "submodule", "status", "--recursive"],
+            cwd=source,
+            timeout=self.operation_timeout,
+        )
+        if result.returncode:
+            return False
+        if any(not line.startswith(" ") for line in result.stdout.splitlines()):
+            # Deinitialized submodules can still have all their objects in .git/modules.
+            # Git checks out those objects locally and fetches only missing submodule data.
+            if self.runner.capture(
+                ["git", "diff", "--quiet", "--ignore-submodules=all", "HEAD", "--"],
+                cwd=source,
+                timeout=self.operation_timeout,
+            ).returncode:
+                return False
+            if not self._update_submodules(source):
+                raise BuildError(f"Unable to restore the submodules in '{source}'.")
+        return (
+            self.runner.capture(
+                [
+                    "git",
+                    "diff",
+                    "--no-ext-diff",
+                    "--quiet",
+                    "--ignore-submodules=untracked",
+                    "HEAD",
+                    "--",
+                ],
+                cwd=source,
+                timeout=self.operation_timeout,
+            ).returncode
+            == 0
+        )
+
+    def restore_cached(self, repository_url: str, name: str, commit: str) -> str | None:
+        """Materialize a fresh working tree from local objects, excluding build outputs."""
+        source = self.packages / name
+        if not (source / ".git").exists() or self.local_head(source) != commit:
+            return None
+        restored = self.clone(repository_url, name, "cached", expected_commit=commit)
+        if restored is None:
+            integrity = self.runner.capture(
+                ["git", "fsck", "--full", "--no-dangling", commit],
+                cwd=source,
+                timeout=self.operation_timeout,
+            )
+            if integrity.returncode in (0, 127):
+                raise BuildError(f"Unable to prepare a clean working copy from '{source}'.")
+        return restored
 
     def clone(
         self,
@@ -95,11 +150,18 @@ class GitCloner:
             "-c",
             "protocol.allow=never",
             "-c",
-            "protocol.https.allow=always",
+            "protocol.file.allow=always" if mode == "cached" else "protocol.https.allow=always",
             "clone",
             "--quiet",
         ]
-        if mode == "shallow":
+        if mode == "cached":
+            if expected_commit is None or not _COMMIT.fullmatch(expected_commit):
+                raise BuildError("Restoring cached Git source requires a full commit ID.")
+            arguments += ["--no-local", "--depth", "1"]
+            self.logger.info(
+                f"Restoring {repository_name} from cached Git commit {expected_commit}."
+            )
+        elif mode == "shallow":
             arguments += ["--depth", "1"]
         elif mode == "recurse":
             arguments += ["--depth", "1", "--recurse-submodules", "--shallow-submodules"]
@@ -114,10 +176,10 @@ class GitCloner:
             arguments.append("--no-checkout")
         if reference is not None:
             arguments += ["--branch", reference]
-        arguments += ["--", repository_url]
+        arguments += ["--", str(target_directory) if mode == "cached" else repository_url]
 
         environment = {"GIT_TERMINAL_PROMPT": "0"}
-        attempts = 2
+        attempts = 1 if mode == "cached" else 2
         for attempt in range(1, attempts + 1):
             # A fresh staging directory per attempt: a failed clone can leave a
             # partial tree that git refuses to clone into again.
@@ -130,7 +192,7 @@ class GitCloner:
                 [*arguments, str(clone_directory)],
                 env_overrides=environment,
                 timeout=self.clone_timeout if timeout is None else min(self.clone_timeout, timeout),
-                download=repository_name,
+                download="" if mode == "cached" else repository_name,
             )
             if status == 0:
                 break
@@ -138,10 +200,10 @@ class GitCloner:
             if attempt < attempts:
                 self.logger.warn(f"Failed to clone '{repository_url}'; retrying once.")
         else:
-            self.logger.warn(f"Failed to clone '{repository_url}' after {attempts} attempts.")
+            self.logger.warn(f"Unable to obtain the {repository_name} checkout.")
             return None
 
-        if mode == "pinned":
+        if mode in ("pinned", "pinned-recurse"):
             assert expected_commit is not None
             status = self.runner.run_logged(
                 ["git", "checkout", "--quiet", "--detach", expected_commit, "--"],
@@ -152,6 +214,10 @@ class GitCloner:
                 self._discard(clone_parent)
                 return None
 
+        if mode == "pinned-recurse" and not self._update_submodules(clone_directory):
+            self._discard(clone_parent)
+            return None
+
         actual_commit = self.local_head(clone_directory)
         if actual_commit is None or (
             expected_commit is not None and actual_commit != expected_commit
@@ -161,6 +227,17 @@ class GitCloner:
                 f"Cloned '{repository_url}', but its checked-out commit did not match the requested release."
             )
             return None
+
+        if mode == "cached":
+            # After publication the temporary clone's local origin would point at itself.
+            status = self.runner.run_logged(
+                ["git", "remote", "set-url", "origin", repository_url],
+                cwd=clone_directory,
+                timeout=self.operation_timeout,
+            )
+            if status != 0:
+                self._discard(clone_parent)
+                raise BuildError(f"Unable to restore the origin of '{repository_name}'.")
 
         if target_directory.is_symlink():
             raise BuildError(f"Refusing a symlinked Git destination: '{target_directory}'.")
@@ -191,6 +268,28 @@ class GitCloner:
             return None
         self._discard(clone_parent)
         return actual_commit
+
+    def _update_submodules(self, directory: Path) -> bool:
+        status = self.runner.run_logged(
+            [
+                "git",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.https.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "--recursive",
+                "--checkout",
+                "--depth",
+                "1",
+            ],
+            cwd=directory,
+            env_overrides={"GIT_TERMINAL_PROMPT": "0"},
+            timeout=self.clone_timeout,
+        )
+        return status == 0
 
     def _discard(self, clone_parent: Path) -> None:
         """Remove a staging directory that will not be published."""

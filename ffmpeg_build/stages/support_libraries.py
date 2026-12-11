@@ -57,10 +57,10 @@ def install_support_libraries(context: BuildContext) -> None:
         context.restore_compiler_flags()
         context.build_done("freeglut", freeglut_version)
 
-    libwebp_commit = context.git_snapshot(
+    libwebp_commit = context.build_git(
         "https://chromium.googlesource.com/webm/libwebp", "libwebp-git"
     )
-    if context.build("libwebp-git", libwebp_commit):
+    if libwebp_commit is not None:
         source = context.packages / "libwebp-git"
         cmake_ninja_install(
             context,
@@ -175,10 +175,10 @@ def install_support_libraries(context: BuildContext) -> None:
         )
         context.build_done("gflags", gflags_version)
 
-    opencl_commit = context.git_snapshot(
+    opencl_commit = context.build_git(
         "https://github.com/KhronosGroup/OpenCL-SDK.git", "opencl-sdk-git", "recurse"
     )
-    if context.build("opencl-sdk-git", opencl_commit):
+    if opencl_commit is not None:
         source = context.packages / "opencl-sdk-git"
         cmake_ninja_install(
             context,
@@ -202,10 +202,10 @@ def install_support_libraries(context: BuildContext) -> None:
     # Vulkan-Headers is header-only. Compile-time SDK support must not depend on
     # whether this host currently exposes a GPU; the resulting binary discovers
     # Vulkan devices at runtime.
-    vulkan_commit = context.git_snapshot(
+    vulkan_commit = context.build_git(
         "https://github.com/KhronosGroup/Vulkan-Headers.git", "vulkan-headers-git"
     )
-    if context.build("vulkan-headers-git", vulkan_commit):
+    if vulkan_commit is not None:
         source = context.packages / "vulkan-headers-git"
         cmake_ninja_install(
             context,
@@ -237,10 +237,10 @@ def install_support_libraries(context: BuildContext) -> None:
         context.build_done("libjpeg-turbo", libjpeg_version)
 
     if context.nonfree_and_gpl:
-        rubberband_commit = context.git_snapshot(
+        rubberband_commit = context.build_git(
             "https://github.com/breakfastquay/rubberband.git", "rubberband-git"
         )
-        if context.build("rubberband-git", rubberband_commit):
+        if rubberband_commit is not None:
             source = context.packages / "rubberband-git"
             meson_ninja_install(
                 context,
@@ -417,9 +417,13 @@ def _install_fonts(context: BuildContext) -> None:
     if context.build("freetype", freetype_version):
         assert freetype_version is not None
         with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
-            if freetype_source == "gitlab":
+            gitlab_url = freetype_gitlab_archive_url(freetype_version)
+            cached = context.downloader.try_cached(gitlab_url.rsplit("/", 1)[-1].split("?")[0])
+            if cached is not None:
+                source = cached
+            elif freetype_source == "gitlab":
                 source = context.downloader.download_with_fallback(
-                    freetype_gitlab_archive_url(freetype_version),
+                    gitlab_url,
                     freetype_release_archive_url(freetype_version),
                 )
             else:
@@ -549,8 +553,8 @@ def _install_fonts(context: BuildContext) -> None:
 def _install_lv2_stack(context: BuildContext) -> None:
     workspace = context.workspace
 
-    lv2_commit = context.git_snapshot("https://github.com/lv2/lv2.git", "lv2-git")
-    if context.build("lv2-git", lv2_commit):
+    lv2_commit = context.build_git("https://github.com/lv2/lv2.git", "lv2-git")
+    if lv2_commit is not None:
         source = context.packages / "lv2-git"
         # Documentation and tests are the only upstream consumers of the
         # optional Python modules, so a header-only build needs no venv.

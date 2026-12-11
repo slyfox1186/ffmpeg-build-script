@@ -77,6 +77,13 @@ class DownloadSettings:
         return clone
 
 
+def _validate_download_url(url: str) -> None:
+    if not url.startswith("https://"):
+        raise BuildError(f"Only HTTPS download URLs are accepted: '{url}'.")
+    if _has_control_characters(url):
+        raise BuildError("Download URLs may not contain control characters.")
+
+
 def archive_output_directory(filename: str) -> str:
     for suffix in (".tar.bz2", ".tar.gz", ".tar.xz"):
         if filename.endswith(suffix):
@@ -345,10 +352,7 @@ class Downloader:
     # -- transfer --------------------------------------------------------
 
     def _download_to_cache(self, url: str, filename: str, target: Path) -> bool:
-        if not url.startswith("https://"):
-            raise BuildError(f"Only HTTPS download URLs are accepted: '{url}'.")
-        if _has_control_characters(url):
-            raise BuildError("Download URLs may not contain control characters.")
+        _validate_download_url(url)
 
         checksum_file = Path(f"{target}.sha256")
         # A valid cached archive is reused; a damaged or tampered one is replaced.
@@ -509,6 +513,22 @@ class Downloader:
 
     # -- public entry points ---------------------------------------------
 
+    def try_cached(self, filename: str) -> Path | None:
+        """Extract a verified local archive without contacting its source."""
+        if not _ARCHIVE_NAME.fullmatch(filename):
+            raise BuildError(f"Invalid archive filename: '{filename}'.")
+        directory = self.packages / archive_output_directory(filename)
+        archive = self.packages / filename
+        if not archive_checksum_matches(archive):
+            return None
+        result = self.extract_transactionally(archive, directory)
+        if result is ExtractionResult.LOCAL_FAILURE:
+            raise BuildError(f"Unable to extract verified local archive '{archive}'.")
+        if result is ExtractionResult.INVALID_ARCHIVE:
+            return None
+        self.logger.info(f"Using verified cached archive '{filename}'.")
+        return directory
+
     def try_download(self, url: str, filename: str | None = None) -> Path | None:
         """Fetch and extract one archive, returning its source directory.
 
@@ -572,7 +592,15 @@ class Downloader:
         those bytes, and their checksum record, under a name that describes a
         different archive.
         """
+        _validate_download_url(primary_url)
+        _validate_download_url(fallback_url)
         archive_file = primary_url.rsplit("/", 1)[-1].split("?", 1)[0]
+        fallback_file = fallback_url.rsplit("/", 1)[-1].split("?", 1)[0]
+        if fallback_file != archive_file:
+            for filename in (archive_file, fallback_file):
+                cached = self.try_cached(filename)
+                if cached is not None:
+                    return cached
         self.logger.debug(f"Attempting download from primary mirror: '{primary_url}'.")
         source = self.try_download(primary_url, archive_file)
         if source is not None:

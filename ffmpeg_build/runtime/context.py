@@ -25,7 +25,7 @@ from .host import HostCpu, HostMemory
 from .logging import Logger, format_duration
 from .paths import canonicalize, path_is_within, safe_remove_tree
 from .state import read_marker_version, write_marker_version
-from .versions import VersionResolver
+from .versions import VersionResolver, is_full_commit
 
 _Version = TypeVar("_Version")
 
@@ -494,56 +494,66 @@ class BuildContext:
                     return prior_version
         return fetcher()
 
-    def git_snapshot(self, repository_url: str, key: str, mode: str = "shallow") -> str | None:
-        """Check out the newest stable release tag, keeping the exact commit for resumes."""
+    def build_git(self, repository_url: str, key: str, mode: str = "shallow") -> str | None:
+        """Return the source commit only when the selected Git package needs a build."""
         if not self.package_enabled(key):
+            self.build(key, None)
             return None
-        marker = self.marker_path(key)
-        prior_version = read_marker_version(marker) or read_marker_version(self.pin_path(key))
-        source_directory = self.packages / key
-        valid_prior = (
-            prior_version is not None
-            and len(prior_version) >= 12
-            and all(character in "0123456789abcdefABCDEF" for character in prior_version)
+        prior = read_marker_version(self.marker_path(key)) or read_marker_version(
+            self.pin_path(key)
         )
-        if valid_prior and not self.latest:
-            assert prior_version is not None
-            source_commit = self.cloner.local_head(source_directory)
-            if source_commit and source_commit.startswith(prior_version):
-                return prior_version
-            raise BuildError(
-                f"Git marker for '{key}' records '{prior_version}', but its matching "
-                f"source checkout is unavailable at '{source_directory}'. Restore that "
-                "checkout to repair the pinned build, or use '--latest' to refresh it."
-            )
-        if prior_version and not valid_prior:
-            self.logger.warn(f"Replacing legacy non-commit marker for Git snapshot '{key}'.")
-            marker.unlink(missing_ok=True)
+        reference = None
+        if prior and not self.latest and re.fullmatch(r"[0-9a-fA-F]{12,64}", prior):
+            revision = prior
+        else:
+            if key not in GIT_RELEASE_PREFIXES:
+                raise BuildError(f"No stable release discovery rule is registered for '{key}'.")
+            prefix = GIT_RELEASE_PREFIXES[key]
+            tags = self.resolver.remote_tag_names(repository_url)
+            version = self.resolver.select_prefixed_version(tags or [], prefix)
+            if version is None:
+                raise BuildError(f"Unable to resolve a stable release tag for '{key}'.")
+            reference = prefix + version
+            resolved = self.resolver.remote_head_commit(repository_url, f"refs/tags/{reference}")
+            if resolved is None:
+                raise BuildError(f"Unable to resolve the stable release commit for '{key}'.")
+            revision = resolved
+            self.logger.info(f"{key}: selected stable release {reference} ({revision[:12]}).")
+            if prior and not self.latest:
+                self.invalidate(key)
 
-        if key not in GIT_RELEASE_PREFIXES:
-            raise BuildError(f"No stable release discovery rule is registered for '{key}'.")
-        prefix = GIT_RELEASE_PREFIXES[key]
-        tags = self.resolver.remote_tag_names(repository_url)
-        version = self.resolver.select_prefixed_version(tags or [], prefix)
-        if version is None:
-            raise BuildError(f"Unable to resolve a stable release tag for '{key}'.")
-        reference = prefix + version
-        remote_commit = self.resolver.remote_head_commit(repository_url, f"refs/tags/{reference}")
-        if remote_commit is None:
-            raise BuildError(f"Unable to resolve the stable release commit for '{key}'.")
-        self.logger.info(f"{key}: selected stable release {reference} ({remote_commit[:12]}).")
+        source = self.packages / key
+        recorded = revision
+        if prior and prior != revision and revision.startswith(prior) and len(prior) >= 12:
+            if self.cloner.local_head(source) == revision:
+                recorded = prior
+        if not self.build(key, recorded):
+            return None
+        if recorded != revision:
+            self.replace_package_version(key, revision)
 
-        if (
-            prior_version
-            and remote_commit.startswith(prior_version)
-            and self.cloner.local_head(source_directory) == remote_commit
-        ):
-            return remote_commit
+        head = self.cloner.local_head(source)
+        if head and head.startswith(revision):
+            if mode == "recurse":
+                if self.cloner.recursive_checkout_ready(source):
+                    self.logger.info(f"Using cached {key} checkout at {head}.")
+                    return revision
+            elif self.cloner.restore_cached(repository_url, key, head):
+                return revision
+
+        if reference is None:
+            if not is_full_commit(revision):
+                raise BuildError(
+                    f"Git marker for '{key}' records '{revision}', but its matching source "
+                    f"checkout is unavailable. Restore that checkout or use '--latest'."
+                )
+            # A pinned rebuild must never silently advance to a newer branch tip.
+            mode = "pinned-recurse" if mode == "recurse" else "pinned"
         commit = self.cloner.clone(
-            repository_url, key, mode, reference=reference, expected_commit=remote_commit
+            repository_url, key, mode, reference=reference, expected_commit=revision
         )
         if commit is None:
-            raise BuildError(f"Unable to obtain a Git release for '{key}' from '{repository_url}'.")
+            raise BuildError(f"Unable to obtain '{key}' at commit '{revision}'.")
         return commit
 
     def build(self, key: str, version: str | None) -> bool:

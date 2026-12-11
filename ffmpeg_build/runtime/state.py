@@ -47,7 +47,7 @@ RETIRED_PACKAGE_FIELDS = frozenset(f"package.{key}" for key in RETIRED_PACKAGES)
 # changed discovery, diagnostics and FFmpeg integration; dependency ABI and
 # build flags did not move, so the existing dependency builds stay valid and
 # only FFmpeg is reconfigured.
-MIGRATABLE_SCRIPT_VERSIONS = frozenset({"6.0.0", "7.0.0", "8.0.0", "8.1.0", "8.1.1"})
+MIGRATABLE_SCRIPT_VERSIONS = frozenset({"6.0.0", "7.0.0", "8.0.0", "8.1.0", "8.1.1", "8.1.2"})
 
 # Cap on the differing fields listed in the mismatch message. A changed config
 # can move a hundred of them, and a wall of those buries the one line the reader

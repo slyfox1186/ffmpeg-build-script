@@ -36,6 +36,15 @@ checks that the static archive defines the assembly kernel. libsndfile 1.2.2
 uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
 [Upstream libsndfile fix](https://github.com/libsndfile/libsndfile/commit/2251737b3b175925684ec0d37029ff4cb521d302)
 
+## Changes in 8.1.3
+
+A missing `.done` marker triggers a rebuild. The builder first checks the
+package cache for the selected source, including archives from fallback mirrors
+and Git checkouts saved before an interrupted build. An unchanged completed
+build with valid artifacts is reused. FFmpeg still checks upstream for the
+selected source and verifies its installed programs and configure options.
+Upgrading a compatible 8.1.2 workspace to 8.1.3 alone requires no rebuild.
+
 ## Changes in 8.1.2
 
 The builder retired its OpenGL selection after FFmpeg removed the OpenGL
@@ -346,7 +355,7 @@ and building prerequisites of Ninja install targets.
 
 ```text
 
-FFmpeg Build Script 8.1.2
+FFmpeg Build Script 8.1.3
 
 Usage: python3 build-ffmpeg.py <action> [options]
 
@@ -722,14 +731,13 @@ no receipt and rebuild FFmpeg once. When the release source is available,
 the builder compares this run's configure options with `packages/ffmpeg.configured`. A
 system library or CUDA toolkit installed since, or a library that is gone or
 now too old, changes them and rebuilds FFmpeg.
-If the release source is unavailable, the builder can reuse an installation
+If the matching source is unavailable locally, the builder can reuse an installation
 with matching programs and a readable configure receipt. It warns that it
 could not recheck the options. The digest check and program validation share
 one lock, so another workspace cannot replace the binaries between them.
-If a dependency's own Git checkout or pinned commit object is missing, or the
-checkout points to another commit,
-a normal rerun stops with recovery instructions; restore that checkout or use
-`--latest` to select a fresh snapshot. It does not silently discard the pin.
+When a Git dependency needs repair, the builder reuses matching cached source
+or fetches the recorded full commit. A legacy abbreviated pin requires its
+matching checkout or an explicit `--latest` refresh.
 Starting a rebuild invalidates that component's completion marker, the
 registry's declared dependent components, and FFmpeg's marker before any recipe
 writes. A failed upgrade is retried on resume, and FFmpeg is relinked against

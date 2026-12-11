@@ -608,8 +608,6 @@ class FFmpegStage:
                         "This workspace has no record of FFmpeg's configure options; rebuilding "
                         "FFmpeg once to record them."
                     )
-                elif source is None and context.ffmpeg_source == "git":
-                    reason = "The matching FFmpeg Git checkout is unavailable; rebuilding."
                 elif plan_error is not None:
                     raise plan_error
                 elif planned is not None and planned != recorded_options:
@@ -630,18 +628,12 @@ class FFmpegStage:
             if not context.build("ffmpeg", release_marker):
                 if planned is None:
                     self.logger.warn(
-                        f"Unable to obtain the FFmpeg {ffmpeg_version} source to check its "
+                        f"No matching local FFmpeg {ffmpeg_version} source to check its "
                         "configure options; keeping the existing build."
                     )
                 self.validate_installation(ffmpeg_version, ffplay_enabled)
                 return
 
-        if (
-            recorded_version == release_marker
-            and source is None
-            and context.ffmpeg_source == "stable"
-        ):
-            raise BuildError(f"Cannot rebuild FFmpeg {ffmpeg_version}: its source is unavailable.")
         if planned is not None and context.ffmpeg_source == "git":
             # A fresh clone can be newer than the checkout used to decide reuse.
             context.required_symbols = required_symbols
@@ -660,11 +652,13 @@ class FFmpegStage:
             ):
                 return checkout
             return None
-        url, name = ffmpeg_source_archive(ffmpeg_version)
+        _, name = ffmpeg_source_archive(ffmpeg_version)
         source_directory = context.packages / archive_output_directory(name)
-        if (source_directory / "configure").is_file():
-            return source_directory
-        return context.downloader.try_download(url, name)
+        if source_directory.is_symlink():
+            return None
+        if source_directory.exists():
+            return source_directory if (source_directory / "configure").is_file() else None
+        return context.downloader.try_cached(name)
 
     def plan_configure(self, source_directory: Path, ffplay_enabled: bool) -> list[str]:
         """The exact arguments this run passes to the release's configure.
@@ -752,7 +746,11 @@ class FFmpegStage:
         """
         context = self.context
         if ffmpeg_version.startswith("git-"):
-            commit = context.cloner.clone(FFMPEG_GIT, "ffmpeg-git", reference="master")
+            commit = context.cloner.restore_cached(
+                FFMPEG_GIT, "ffmpeg-git", ffmpeg_version.removeprefix("git-")
+            )
+            if commit is None:
+                commit = context.cloner.clone(FFMPEG_GIT, "ffmpeg-git", reference="master")
             if commit is None:
                 raise BuildError("Unable to obtain the FFmpeg master checkout.")
             source_directory = context.packages / "ffmpeg-git"

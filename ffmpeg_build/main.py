@@ -525,7 +525,12 @@ class Orchestrator:
         build the new dependency and link an FFmpeg that ignores it.
         """
         previous_fields = parse_build_context(previous)
-        version_changed = previous_fields.get("script_version") != SCRIPT_VERSION
+        previous_version = previous_fields.get("script_version")
+        # 8.1.3 changes cache handling only. The normal receipts still decide FFmpeg reuse.
+        version_changed = previous_version != SCRIPT_VERSION and (
+            previous_version,
+            SCRIPT_VERSION,
+        ) != ("8.1.2", "8.1.3")
         reconfigure = version_changed or not RETIRED_PACKAGE_FIELDS.isdisjoint(previous_fields)
         if any(
             previous_fields.get(field) != "latest-stable" for field in ("rust_toolchain", "cargo_c")

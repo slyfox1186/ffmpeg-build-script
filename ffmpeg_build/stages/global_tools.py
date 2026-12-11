@@ -298,6 +298,8 @@ def _download_pkg_config(context: BuildContext, provider: str, version: str) -> 
     with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
         if provider == FREEDESKTOP_SOURCE:
             name = f"pkg-config-{version}"
+            if context.cloner.restore_cached(FREEDESKTOP_PKG_CONFIG_GIT, name, version):
+                return context.packages / name
             source = context.downloader.try_download(
                 f"{FREEDESKTOP_PKG_CONFIG_ARCHIVES}/{version}/{name}.tar.bz2",
                 f"{name}.tar.bz2",
@@ -317,6 +319,10 @@ def _download_pkg_config(context: BuildContext, provider: str, version: str) -> 
             return context.packages / name if commit is not None else None
         # The uploaded release ships a generated configure and is the smallest
         # archive; older releases were never uploaded, so the tag snapshot follows.
+        for suffix in ("xz", "gz"):
+            cached = context.downloader.try_cached(f"pkgconf-{version}.tar.{suffix}")
+            if cached is not None:
+                return cached
         source = context.downloader.try_download(
             f"{PKGCONF_REPOSITORY}/releases/download/pkgconf-{version}/pkgconf-{version}.tar.xz",
             f"pkgconf-{version}.tar.xz",
