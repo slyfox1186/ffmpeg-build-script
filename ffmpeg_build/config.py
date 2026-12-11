@@ -194,8 +194,8 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
             if entry_id in seen_entries:
                 raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
             seen_entries.add(entry_id)
-            if canonical == "yasm":
-                logger.warn(f"Ignoring retired package 'yasm' at {location}.")
+            if canonical in registry.RETIRED_PACKAGES:
+                logger.warn(f"Ignoring retired package '{canonical}' at {location}.")
                 continue
             if canonical not in registry.PACKAGES:
                 raise UsageError(f"Unsupported '[packages]' key '{key}' at {location}.")

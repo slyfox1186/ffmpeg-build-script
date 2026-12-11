@@ -679,7 +679,7 @@ GROUPS: tuple[Group, ...] = (
         (
             Package(
                 "freeglut",
-                "GLUT toolkit, independent of FFmpeg's legacy GL/GLX integration",
+                "OpenGL Utility Toolkit for window and input handling",
                 default_enabled=False,
             ),
             Package(
@@ -695,13 +695,6 @@ GROUPS: tuple[Group, ...] = (
                 kind=SYSTEM,
                 apt_packages=("libv4l-dev",),
                 ffmpeg_flags=("--enable-libv4l2",),
-            ),
-            Package(
-                "opengl",
-                "OpenGL integration on FFmpeg releases offering --enable-opengl",
-                kind=SYSTEM,
-                apt_packages=(),
-                ffmpeg_flags=("--enable-opengl",),
             ),
             Package(
                 "sdl2",
@@ -914,6 +907,8 @@ SETTINGS_REQUIREMENTS = tuple(
 SELECTION_REQUIREMENTS = tuple(
     requirement for requirement in REQUIREMENTS if requirement.pkgconf_module is not None
 )
+
+RETIRED_PACKAGES = frozenset({"opengl", "yasm"})
 
 # The one historical key whose name did not match its build marker, so setting
 # it never actually disabled anything.

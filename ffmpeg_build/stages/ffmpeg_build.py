@@ -898,16 +898,10 @@ class FFmpegStage:
             ("libvo-amrwbenc", ("vo-amrwbenc/enc_if.h",), "--enable-libvo-amrwbenc"),
             ("libgsm", ("gsm.h", "gsm/gsm.h"), "--enable-libgsm"),
             ("ladspa", ("ladspa.h",), "--enable-ladspa"),
-            ("opengl", ("GL/glx.h",), "--enable-opengl"),
             ("libflite", ("flite/flite.h",), "--enable-libflite"),
         )
         for key, headers, option in header_gated:
             if not enabled(key):
-                continue
-            if key == "opengl" and not re.search(
-                r"(?m)^[ \t]*--enable-opengl(?:[ \t]|$)", configure_help
-            ):
-                self.logger.info("This FFmpeg release has no --enable-opengl option; skipping it.")
                 continue
             if any(context.header_exists(header) for header in headers):
                 self._require(detected, option)

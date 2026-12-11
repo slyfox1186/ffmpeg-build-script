@@ -179,10 +179,9 @@ udfread = true  # Universal Disk Format filesystem reader
 zenlib = true  # Utility library required by MediaInfoLib
 
 # Playback, capture, window systems, and visual output
-freeglut = false  # GLUT toolkit, independent of FFmpeg's legacy GL/GLX integration
+freeglut = false  # OpenGL Utility Toolkit for window and input handling
 libcaca = true  # Color text and ASCII-art video output
 libv4l2 = true  # Video4Linux2 capture and device access
-opengl = true  # OpenGL integration on FFmpeg releases offering --enable-opengl
 sdl2 = true  # Window, audio, and input support required by ffplay
 xlib = true  # X11 and XCB screen capture
 

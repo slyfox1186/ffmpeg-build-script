@@ -54,6 +54,7 @@ from .runtime.settings import (
 from .runtime.state import (
     BUILD_CONTEXT_NAME,
     BUILD_ROOT_MARKER_NAME,
+    RETIRED_PACKAGE_FIELDS,
     ContextMismatch,
     assert_safe_build_root,
     build_root_is_adoptable,
@@ -524,10 +525,8 @@ class Orchestrator:
         build the new dependency and link an FFmpeg that ignores it.
         """
         previous_fields = parse_build_context(previous)
-        reconfigure = (
-            previous_fields.get("script_version") != SCRIPT_VERSION
-            or "package.yasm" in previous_fields
-        )
+        version_changed = previous_fields.get("script_version") != SCRIPT_VERSION
+        reconfigure = version_changed or not RETIRED_PACKAGE_FIELDS.isdisjoint(previous_fields)
         if any(
             previous_fields.get(field) != "latest-stable" for field in ("rust_toolchain", "cargo_c")
         ):

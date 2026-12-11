@@ -403,13 +403,7 @@ class SystemSetup:
 
         # The remaining selections pull different package sets depending on
         # what else is enabled, so they stay written out.
-        if (
-            enabled("xlib")
-            or enabled("opengl")
-            or enabled("freeglut")
-            or enabled("sdl2")
-            or enabled("gpac-git")
-        ):
+        if enabled("xlib") or enabled("freeglut") or enabled("sdl2") or enabled("gpac-git"):
             request.add("libx11-dev")
         if enabled("xlib"):
             xlib_packages = (
@@ -423,10 +417,8 @@ class SystemSetup:
             request.add(*xlib_packages)
             if explicit("xlib"):
                 request.require("libx11-dev", *xlib_packages)
-        if enabled("opengl") or enabled("freeglut"):
-            request.add("libgl1-mesa-dev", "libglu1-mesa-dev")
         if enabled("freeglut"):
-            request.add("libxi-dev")
+            request.add("libgl1-mesa-dev", "libglu1-mesa-dev", "libxi-dev")
         if enabled("sdl2"):
             request.add(
                 "libasound2-dev",

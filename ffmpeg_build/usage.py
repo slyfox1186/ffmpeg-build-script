@@ -24,7 +24,7 @@ import termios
 import textwrap
 from typing import TextIO
 
-SCRIPT_VERSION = "8.1.1"
+SCRIPT_VERSION = "8.1.2"
 SCRIPT_NAME = "build-ffmpeg.py"
 COMMAND = "python3 " + SCRIPT_NAME
 

@@ -1,20 +1,22 @@
 # FFmpeg Build Script
 
-A safety-focused, state-pinned FFmpeg source build for modern Debian and Ubuntu
-systems. It builds a broad multimedia dependency stack into an isolated
-workspace, configures FFmpeg from the latest master commit by default, installs FFmpeg
-under `/usr/local`, and validates the installed binaries before marking the
-build complete.
+**By default, the builder uses the latest Git commit on FFmpeg's `master` branch.**
+To force the latest stable release, pass `--ffmpeg-source=stable` when starting the build.
+
+| FFmpeg source | Command |
+| --- | --- |
+| Latest Git commit (default) | `./build-ffmpeg.py --build` |
+| Latest stable release | `./build-ffmpeg.py --build --ffmpeg-source=stable` |
+
+On Debian and Ubuntu, the script builds dependencies in an isolated workspace,
+installs FFmpeg under `/usr/local`, and validates the installed programs.
 
 The project favors static dependency archives, but the final binary can still
 link dynamically to selected operating-system libraries and GPU runtimes.
 
 ## FFmpeg 9.1 and package downloads
 
-Run `./build-ffmpeg.py --build` to build the latest commit on FFmpeg's
-`master` branch. This is the default.
-For the newest stable release, run `./build-ffmpeg.py --build --ffmpeg-source=stable`.
-You can also set `FFMPEG_SOURCE=stable` in your shell or in the checkout's
+To use stable releases across builds, set `FFMPEG_SOURCE=stable` in your shell or in the checkout's
 `.env` file. The command-line option takes precedence.
 To return to the default, remove the stable option or setting wherever you set it
 and rerun. Both modes check upstream on each FFmpeg build. Switching modes reuses
@@ -22,9 +24,6 @@ the same dependency workspace. Git builds report the full commit in their versio
 banner and completion marker. Use `--latest` to refresh dependencies.
 The configure options depend on the selected release, the packages you chose,
 and the CPU, GPU drivers, headers and libraries available on your machine.
-For example, FFmpeg 9.1 removed `--enable-opengl`. Older releases that offer
-it still receive the option when OpenGL is selected and GLX headers are present.
-[Upstream OpenGL change](https://github.com/FFmpeg/FFmpeg/commit/f3aa9ceb4b944551a3ef3e5b63c0fd9c29c4b455)
 
 Package transfers now update one `[DOWNLOADING]` line in the terminal.
 Archives show bytes and speed, plus a percentage when the server supplies
@@ -36,6 +35,13 @@ directory its `libass.pc` declares, including Debian multiarch paths, and
 checks that the static archive defines the assembly kernel. libsndfile 1.2.2
 uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
 [Upstream libsndfile fix](https://github.com/libsndfile/libsndfile/commit/2251737b3b175925684ec0d37029ff4cb521d302)
+
+## Changes in 8.1.2
+
+The builder retired its OpenGL selection after FFmpeg removed the OpenGL
+output device and configure flag. FreeGLUT still requests its own Mesa and X11
+development packages.
+[Upstream OpenGL change](https://github.com/FFmpeg/FFmpeg/commit/f3aa9ceb4b944551a3ef3e5b63c0fd9c29c4b455)
 
 ## Changes in 8.1.1
 
@@ -340,7 +346,7 @@ and building prerequisites of Ninja install targets.
 
 ```text
 
-FFmpeg Build Script 8.1.1
+FFmpeg Build Script 8.1.2
 
 Usage: python3 build-ffmpeg.py <action> [options]
 
@@ -506,7 +512,7 @@ Space or Enter; radio markers show the active compiler. A horizontal divider
 separates Compilers from the package categories. In the wide view, Compilers
 stays visible while the package categories scroll below it.
 
-All 126 packages are grouped into 15 types. The Textual interface provides
+All 125 packages are grouped into 15 types. The Textual interface provides
 scrolling lists, compiler radio buttons, GPL/latest switches, mouse selection,
 search, and visible keyboard focus. Large terminals show categories and options
 side by side. Narrow or short terminals show one pane at a time, with the same
@@ -791,10 +797,9 @@ string `"gcc"` or `"clang"`, and `cpu_target` one of the quoted strings
 `"native"`, `"generic"`, `"x86-64-v2"`, `"x86-64-v3"` or `"x86-64-v4"`; all
 other values must be literal `true` or `false`.
 Duplicate keys are rejected, and unknown package names are fatal.
-Older configurations may still contain the retired `yasm` boolean. The builder
-warns and ignores it. NASM keeps its own selection. An otherwise compatible
-workspace from before Yasm's retirement keeps its completed dependencies and
-reconfigures FFmpeg once.
+Older configurations may contain retired `opengl` or `yasm` booleans. The builder
+warns and ignores those entries. FreeGLUT and NASM keep their own selections.
+Compatible workspaces retain their completed dependencies and reconfigure FFmpeg once.
 
 TOML files accept LF and CRLF line endings. In both TOML and `.env`, a Unicode
 line separator inside a comment is part of the comment.

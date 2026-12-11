@@ -13,6 +13,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from ..registry import RETIRED_PACKAGES
 from . import shellquote
 from .errors import BuildError
 from .paths import (
@@ -40,11 +41,13 @@ BUILD_CONTEXT_LEGACY_UNRECORDED_FIELDS = ("cflags", "cxxflags", "cppflags", "ldf
 # one; any other target is a different build.
 BUILD_CONTEXT_CPU_FIELDS = ("cpu_target", "native_cpu")
 
+RETIRED_PACKAGE_FIELDS = frozenset(f"package.{key}" for key in RETIRED_PACKAGES)
+
 # Script versions whose recorded context this release can adopt. These releases
 # changed discovery, diagnostics and FFmpeg integration; dependency ABI and
 # build flags did not move, so the existing dependency builds stay valid and
 # only FFmpeg is reconfigured.
-MIGRATABLE_SCRIPT_VERSIONS = frozenset({"6.0.0", "7.0.0", "8.0.0", "8.1.0"})
+MIGRATABLE_SCRIPT_VERSIONS = frozenset({"6.0.0", "7.0.0", "8.0.0", "8.1.0", "8.1.1"})
 
 # Cap on the differing fields listed in the mismatch message. A changed config
 # can move a hundred of them, and a wall of those buries the one line the reader
@@ -340,12 +343,11 @@ def migratable_added_packages(
             raise ContextMismatch
         remaining.pop(key)
 
-    # Yasm was a build tool. Its retirement does not change the dependency ABI.
-    # Other unexplained removals still require a clean workspace.
+    # Only known retired package booleans may disappear from a compatible record.
     for key in remaining:
         if key == "format":
             continue
-        if key == "package.yasm" and remaining[key] in ("true", "false"):
+        if key in RETIRED_PACKAGE_FIELDS and remaining[key] in ("true", "false"):
             continue
         if legacy_context and key in BUILD_CONTEXT_LEGACY_UNRECORDED_FIELDS:
             continue
