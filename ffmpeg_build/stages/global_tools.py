@@ -401,9 +401,13 @@ def _build_freedesktop_pkg_config(context: BuildContext, source: Path, commit: s
             "install 'libglib2.0-dev' and retry."
         )
     context.logger.info(f"pkgconf: building freedesktop pkg-config at commit {commit[:12]}.")
-    # The bundled GLib's m4 macros clash with the host's glib-gettext.m4, and
-    # that subproject is never configured here.
-    context.execute(["autoreconf", "-fi", "--no-recursive"], cwd=source)
+    # Use the distribution's libtoolize and aclocal macros together. A local
+    # libtoolize can generate a different ltmain.sh than the distro macros expect.
+    context.execute(
+        ["autoreconf", "-fi", "--no-recursive"],
+        cwd=source,
+        env_overrides={"PATH": "/usr/bin:/bin", "ACLOCAL_PATH": "/usr/share/aclocal"},
+    )
     # The host tool finds the host GLib; workspace metadata and flags stay out.
     configure_make_install(
         context,
