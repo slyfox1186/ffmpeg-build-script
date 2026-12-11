@@ -649,8 +649,9 @@ The fallback does not
 apply `Cflags.private` and matches field names such as `Libs.private` case
 sensitively, so it can omit flags pkgconf emits. When a recorded
 implementation's source is unavailable during a repair, the other one is
-built and recorded; a configure or compile failure is never retried with the
-other implementation. FFmpeg runs the resolver as `pkg-config`, which both
+built and recorded. If neither source is available, the next run retries the
+original pin. A configure or compile failure is never retried with the other
+implementation. FFmpeg runs the resolver as `pkg-config`, which both
 install, so workspaces configured with `pkgconf` reconfigure FFmpeg once,
 whenever the FFmpeg source is available to check.
 x265 builds the newest release tagged on either its official Bitbucket

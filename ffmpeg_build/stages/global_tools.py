@@ -352,10 +352,10 @@ def _acquire_pkg_config(
             f"Failed to download {PROVIDER_NAMES[provider]} {version}, and no "
             f"{PROVIDER_NAMES[fallback]} version could be resolved."
         )
-    context.replace_package_version("pkgconf", fallback_version)
     source = _download_pkg_config(context, fallback, fallback_version)
     if source is None:
         raise BuildError("Failed to download both pkgconf and freedesktop pkg-config.")
+    context.replace_package_version("pkgconf", fallback_version)
     return fallback, fallback_version, source
 
 
