@@ -26,8 +26,13 @@ from ..runtime.host import march
 from ..runtime.logging import Logger, format_duration
 from ..runtime.paths import DirectoryLock, safe_remove_tree
 from ..runtime.state import publish_atomically, read_marker_version
+from ..runtime.versions import DEFAULT_VERSION_PATTERN, is_full_commit
 
-_VERSION_LINE = re.compile(r"^(?P<tool>\w+) version n?(?P<version>[0-9]+(?:\.[0-9]+){1,3})(?=\s|$)")
+FFMPEG_GIT = "https://github.com/FFmpeg/FFmpeg.git"
+_VERSION_LINE = re.compile(
+    r"^(?P<tool>\w+) version (?:n(?=[0-9]))?"
+    r"(?P<version>[0-9]+(?:\.[0-9]+){1,3}|git-(?:[0-9a-f]{40}|[0-9a-f]{64}))(?=\s|$)"
+)
 # Both listings print the same flags in their legend, with "=" in the name column.
 _CODEC_ROW = re.compile(r"^ [VASDT?][A-Z.]{5} [^\s=]+(?:\s|$)")
 # FFmpeg 8.0 and later print two filter flags (timeline, slice threading);
@@ -68,6 +73,10 @@ def ffmpeg_source_archive(version: str) -> tuple[str, str]:
     """The release archive's URL and cache file name."""
     name = f"ffmpeg-{version}.tar.xz"
     return f"https://ffmpeg.org/releases/{name}", name
+
+
+def ffmpeg_marker(version: str) -> str:
+    return version if version.startswith("git-") else f"n{version}"
 
 
 # Each `ffbuild/common.mak` line exactly as releases before upstream commit
@@ -116,6 +125,28 @@ def fix_ffmpeg_resource_directory_race(context: BuildContext, source: Path) -> N
         "Applied upstream FFmpeg commit 9579983 "
         "(create generated-file directories before writing them)."
     )
+
+
+def fix_ffmpeg_vulkan_portability(source: Path, logger: Logger) -> None:
+    """Backport FFmpeg commit 8538c652 to releases using the removed Vulkan macro."""
+    target = source / "libavutil/hwcontext_vulkan.c"
+    if not target.is_file():
+        return
+    original = target.read_bytes()
+    old = (
+        b"\n    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME,               "
+        b"FF_VK_EXT_PORTABILITY_SUBSET     },\n"
+    )
+    if old not in original:
+        return
+    new = (
+        b"\n    /* Disabled in the registry and dropped from the headers, but existing\n"
+        b"     * portability implementations still expose it and require it enabled */\n"
+        b'    { "VK_KHR_portability_subset",                            '
+        b"FF_VK_EXT_PORTABILITY_SUBSET     },\n"
+    )
+    target.write_bytes(original.replace(old, new, 1))
+    logger.info("Applied upstream FFmpeg commit 8538c652 for Vulkan portability support.")
 
 
 def render_configure_receipt(options: Sequence[str]) -> str:
@@ -520,23 +551,28 @@ class FFmpegStage:
             self.logger.info("FFmpeg is disabled by config; dependency build is complete.")
             return
 
-        ffmpeg_version = context.fetch_version_if_enabled("ffmpeg", context.versions.ffmpeg)
-        if ffmpeg_version is None:
-            raise BuildError("Unable to determine the latest stable FFmpeg release.")
-        if not re.match(r"^[0-9]+(\.[0-9]+){1,3}$", ffmpeg_version):
-            raise BuildError(f"Invalid FFmpeg release version '{ffmpeg_version}'.")
+        if context.ffmpeg_source == "stable":
+            release = context.versions.ffmpeg()
+            if release is None or not DEFAULT_VERSION_PATTERN.fullmatch(release):
+                raise BuildError("Unable to determine the latest stable FFmpeg release.")
+            ffmpeg_version = release
+        else:
+            commit = context.resolver.remote_head_commit(FFMPEG_GIT, "refs/heads/master")
+            if commit is None or not is_full_commit(commit):
+                raise BuildError("Unable to determine the latest FFmpeg master commit.")
+            ffmpeg_version = f"git-{commit}"
 
         marker_file = context.marker_path("ffmpeg")
         ffplay_enabled = context.package_enabled("sdl2") and context.library_exists("sdl2")
         recorded_version = read_marker_version(marker_file)
-        release_marker = f"n{ffmpeg_version}"
+        release_marker = ffmpeg_marker(ffmpeg_version)
         source = self._reuse_source(ffmpeg_version) if recorded_version == release_marker else None
         planned = None
         plan_error = None
+        required_symbols = context.required_symbols.copy()
         if source is not None:
             # A repair can plan again from the freshly extracted archive.
             # Discard any feature requirements added by a failed probe.
-            required_symbols = context.required_symbols.copy()
             try:
                 planned = self.plan_configure(source, ffplay_enabled)
             except BuildError as error:
@@ -549,7 +585,7 @@ class FFmpegStage:
             installed_version = ffmpeg_installed_version()
             if installed_version:
                 self.logger.info(f"Installed FFmpeg version: '{installed_version}'.")
-            self.logger.info(f"Selected FFmpeg release: '{ffmpeg_version}'.")
+            self.logger.info(f"Selected FFmpeg source: '{ffmpeg_version}'.")
             reason = None
             if recorded_version == release_marker:
                 recorded_options = read_configure_receipt(context.packages / CONFIGURE_RECEIPT_NAME)
@@ -572,6 +608,8 @@ class FFmpegStage:
                         "This workspace has no record of FFmpeg's configure options; rebuilding "
                         "FFmpeg once to record them."
                     )
+                elif source is None and context.ffmpeg_source == "git":
+                    reason = "The matching FFmpeg Git checkout is unavailable; rebuilding."
                 elif plan_error is not None:
                     raise plan_error
                 elif planned is not None and planned != recorded_options:
@@ -598,13 +636,30 @@ class FFmpegStage:
                 self.validate_installation(ffmpeg_version, ffplay_enabled)
                 return
 
-        if recorded_version == release_marker and source is None:
+        if (
+            recorded_version == release_marker
+            and source is None
+            and context.ffmpeg_source == "stable"
+        ):
             raise BuildError(f"Cannot rebuild FFmpeg {ffmpeg_version}: its source is unavailable.")
+        if planned is not None and context.ffmpeg_source == "git":
+            # A fresh clone can be newer than the checkout used to decide reuse.
+            context.required_symbols = required_symbols
+            planned = None
         self._configure_build_install(ffmpeg_version, ffplay_enabled, planned)
 
     def _reuse_source(self, ffmpeg_version: str) -> Path | None:
         """Locate or extract the release before taking the shared installation lock."""
         context = self.context
+        if ffmpeg_version.startswith("git-"):
+            checkout = context.packages / "ffmpeg-git"
+            if (
+                not checkout.is_symlink()
+                and (checkout / "configure").is_file()
+                and context.cloner.local_head(checkout) == ffmpeg_version.removeprefix("git-")
+            ):
+                return checkout
+            return None
         url, name = ffmpeg_source_archive(ffmpeg_version)
         source_directory = context.packages / archive_output_directory(name)
         if (source_directory / "configure").is_file():
@@ -696,8 +751,21 @@ class FFmpegStage:
         `planned` comes from the reuse check, which already ran every probe.
         """
         context = self.context
-        source_directory = context.download(*ffmpeg_source_archive(ffmpeg_version))
-        fix_ffmpeg_resource_directory_race(context, source_directory)
+        if ffmpeg_version.startswith("git-"):
+            commit = context.cloner.clone(FFMPEG_GIT, "ffmpeg-git", reference="master")
+            if commit is None:
+                raise BuildError("Unable to obtain the FFmpeg master checkout.")
+            source_directory = context.packages / "ffmpeg-git"
+            if ffmpeg_version != f"git-{commit}":
+                # Master advanced between discovery and clone. Reprobe the actual source.
+                ffmpeg_version = f"git-{commit}"
+                context.replace_package_version("ffmpeg", ffmpeg_version)
+            # ffbuild/version.sh reads FF_VERSION for all three programs.
+            publish_atomically(source_directory / "FF_VERSION", ffmpeg_version + "\n", mode=0o644)
+        else:
+            source_directory = context.download(*ffmpeg_source_archive(ffmpeg_version))
+            fix_ffmpeg_resource_directory_race(context, source_directory)
+            fix_ffmpeg_vulkan_portability(source_directory, self.logger)
         if planned is None:
             planned = self.plan_configure(source_directory, ffplay_enabled)
         build_directory = source_directory / "build"
@@ -737,7 +805,7 @@ class FFmpegStage:
             render_configure_receipt(planned),
             mode=0o644,
         )
-        context.build_done("ffmpeg", f"n{ffmpeg_version}")
+        context.build_done("ffmpeg", ffmpeg_marker(ffmpeg_version))
 
     def _detect_options(
         self, detected: list[str], configure_help: str, configure_script: str

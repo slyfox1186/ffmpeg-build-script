@@ -2,7 +2,7 @@
 
 A safety-focused, state-pinned FFmpeg source build for modern Debian and Ubuntu
 systems. It builds a broad multimedia dependency stack into an isolated
-workspace, configures FFmpeg from the latest stable release, installs FFmpeg
+workspace, configures FFmpeg from the latest master commit by default, installs FFmpeg
 under `/usr/local`, and validates the installed binaries before marking the
 build complete.
 
@@ -11,8 +11,15 @@ link dynamically to selected operating-system libraries and GPU runtimes.
 
 ## FFmpeg 9.1 and package downloads
 
-On a fresh build, the builder looks up the latest stable FFmpeg release.
-On a repeat build, it keeps the recorded release unless you pass `--latest`.
+Run `./build-ffmpeg.py --build` to build the latest commit on FFmpeg's
+`master` branch. This is the default.
+For the newest stable release, run `./build-ffmpeg.py --build --ffmpeg-source=stable`.
+You can also set `FFMPEG_SOURCE=stable` in your shell or in the checkout's
+`.env` file. The command-line option takes precedence.
+To return to the default, remove the stable option or setting wherever you set it
+and rerun. Both modes check upstream on each FFmpeg build. Switching modes reuses
+the same dependency workspace. Git builds report the full commit in their version
+banner and completion marker. Use `--latest` to refresh dependencies.
 The configure options depend on the selected release, the packages you chose,
 and the CPU, GPU drivers, headers and libraries available on your machine.
 For example, FFmpeg 9.1 removed `--enable-opengl`. Older releases that offer
@@ -355,6 +362,9 @@ Build options:
                                   generic and the levels run on other CPUs
                                   (default: native)
       --generic                   Same as --cpu-target generic
+      --ffmpeg-source <mode>      Use stable for the latest release. Omit for
+                                  the latest master commit unless FFMPEG_SOURCE
+                                  is set.
   -j, --jobs <count>              Parallel build jobs; the default keeps 2 GiB
                                   of free memory per job (default: usable CPUs)
   -l, --latest                    Check upstream for newer releases and rebuild
@@ -377,6 +387,8 @@ General options:
 Environment variables:
   BUILD_ROOT=<dir>                Build workspace
                                   (default: build/ in this checkout)
+  FFMPEG_SOURCE=<mode>            Set to stable for the latest release. Unset by
+                                  default (latest master commit).
   CUDA_INSTALL=<mode>             Install a missing or newer CUDA toolkit: ask,
                                   always or never (default: ask)
   CUDA_ARCH_MODE=<mode>           GPU code targets: native, all or custom
@@ -620,14 +632,14 @@ build/
 ```
 
 Each successful component writes an atomic `.done` marker containing the exact
-release version or Git commit used. A normal rerun reuses those versions and
+release version or Git commit used. For dependencies, a normal rerun reuses those versions and
 does not contact every upstream service. `--latest` refreshes upstream versions
 and rebuilds components whose recorded version changed. A component being
 rebuilt, whether because its files are missing, a dependency it links was
 rebuilt, or a previous run stopped part-way, keeps its release in
 `<package>.pin` until it completes, so it is rebuilt at that release rather
 than upgraded; `--latest` ignores pins.
-Every source recipe discovers releases from upstream tags or release indexes;
+Dependency recipes discover releases from upstream tags or release indexes;
 there are no fixed release-version fallbacks. Git packages select stable release
 tags and verify the checked-out commit, including annotated tags. x264 uses
 upstream's `stable` branch because it does not publish ordinary release tags;
@@ -672,7 +684,15 @@ upstream commit 9579983, the build applies its two-line `ffbuild/common.mak`
 change to the extracted release; without it, a parallel out-of-tree build can
 write `fftools/resources/graph.html.gz` before that directory exists and fail
 with "Directory nonexistent". Only lines matching the unfixed text change, so a
-release that contains the commit is left untouched. Rust, cargo-c, and NVIDIA's CUDA keyring
+release that contains the commit is left untouched.
+
+FFmpeg 9.1 uses an extension-name macro that Khronos removed in Vulkan-Headers
+1.4.370. Before configure, the builder applies FFmpeg's fix to releases that
+contain the affected table entry. This keeps Vulkan enabled and lets FFmpeg
+recognize devices that still advertise `VK_KHR_portability_subset`.
+[Upstream FFmpeg fix](https://github.com/FFmpeg/FFmpeg/commit/8538c65284488a4d6fb16e1a2f1624269b98e7bc)
+
+Rust, cargo-c, and NVIDIA's CUDA keyring
 also resolve their current releases dynamically. Adopting dynamic Rust
 tools rebuilds rav1e and FFmpeg while preserving other compatible dependencies.
 System integrations use the distribution's APT packages; their versions follow
@@ -698,7 +718,7 @@ If the release source is unavailable, the builder can reuse an installation
 with matching programs and a readable configure receipt. It warns that it
 could not recheck the options. The digest check and program validation share
 one lock, so another workspace cannot replace the binaries between them.
-If the package's own Git checkout or pinned commit object is missing, or the
+If a dependency's own Git checkout or pinned commit object is missing, or the
 checkout points to another commit,
 a normal rerun stops with recovery instructions; restore that checkout or use
 `--latest` to select a fresh snapshot. It does not silently discard the pin.
@@ -1067,7 +1087,7 @@ stage sequence without compilation, network, or sudo.
 After the full build, the script itself verifies:
 
 - `ffmpeg`, `ffprobe`, and, when enabled, `ffplay` exist under `/usr/local/bin`;
-- every required program reports the selected release and exits successfully;
+- every required program reports the selected release or full Git commit and exits successfully;
 - FFmpeg lists at least one named encoder and one named decoder. The validation
   and the final counts exclude the legend printed above each list;
 - every automatically requested external FFmpeg integration remained enabled

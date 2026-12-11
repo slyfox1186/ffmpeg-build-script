@@ -58,6 +58,10 @@ BUILD_OPTIONS = (
     ),
     ("    --generic", "Same as --cpu-target generic"),
     (
+        "    --ffmpeg-source <mode>",
+        "Use stable for the latest release. Omit for the latest master commit unless FFMPEG_SOURCE is set.",
+    ),
+    (
         "-j, --jobs <count>",
         "Parallel build jobs; the default keeps 2 GiB of free memory per job "
         "(default: usable CPUs)",
@@ -85,6 +89,10 @@ VALUE_NOTE = (
 )
 ENVIRONMENT = (
     ("BUILD_ROOT=<dir>", "Build workspace (default: build/ in this checkout)"),
+    (
+        "FFMPEG_SOURCE=<mode>",
+        "Set to stable for the latest release. Unset by default (latest master commit).",
+    ),
     (
         "CUDA_INSTALL=<mode>",
         "Install a missing or newer CUDA toolkit: ask, always or never (default: ask)",
@@ -126,7 +134,9 @@ FOOTER = "Build log: $BUILD_ROOT/build.log    Full guide: README.md"
 # Options that take a separate argument. Every walk over the command line skips
 # that argument and stops at `--`, so an option's value is never mistaken for an
 # option: `--compiler -h` means a compiler named '-h', not a request for help.
-TAKES_VALUE = frozenset(["--compiler", "--config", "--cpu-target", "-j", "--jobs"])
+TAKES_VALUE = frozenset(
+    ["--compiler", "--config", "--cpu-target", "--ffmpeg-source", "-j", "--jobs"]
+)
 # Single-letter flags that can share one dash, as in `-bln`. `-j` takes a value,
 # so it ends a group: the rest of the group, or else the next argument, is its
 # value (`-bj8`, `-bj 8`).

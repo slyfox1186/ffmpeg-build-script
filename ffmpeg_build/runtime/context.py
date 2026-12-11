@@ -49,6 +49,7 @@ class BuildContext:
         cpu_target: str,
         host_cpu: HostCpu,
         latest: bool,
+        ffmpeg_source: str,
         nonfree_and_gpl: bool,
         script_version: str,
         set_path: bool = False,
@@ -69,6 +70,7 @@ class BuildContext:
         self.host_memory: HostMemory | None = None
         self.jobs_reason = ""
         self.latest = latest
+        self.ffmpeg_source = ffmpeg_source
         self.nonfree_and_gpl = nonfree_and_gpl
         self.script_version = script_version
         self.set_path = set_path
@@ -469,8 +471,7 @@ class BuildContext:
 
         A normal rerun intentionally reuses its recorded version instead of
         hitting dozens of upstream services; `--latest` opts into network
-        discovery. Two packages transform the upstream tag before recording it
-        and must have that transformation undone here.
+        discovery. VapourSynth records its release with the upstream R prefix.
         """
         if not self.package_enabled(key):
             return None
@@ -486,8 +487,6 @@ class BuildContext:
                     marker.unlink(missing_ok=True)
                 elif key == "vapoursynth":
                     return prior_version.removeprefix("R")
-                elif key == "ffmpeg":
-                    return prior_version.removeprefix("n")
                 else:
                     # build() checks artifacts and invalidates consumers. A
                     # missing artifact or a pinned rebuild is a repair, not an

@@ -47,6 +47,7 @@ class Arguments:
         self.menu = False
         self.compiler: str | None = None
         self.cpu_target: str | None = None
+        self.ffmpeg_source = os.environ.get("FFMPEG_SOURCE") or "git"
         self.jobs: int | None = None
         self.latest = False
         self.nonfree_and_gpl = False
@@ -81,6 +82,16 @@ def parse_arguments(argv: list[str]) -> Arguments:
             index += 1
         elif argument.startswith("--compiler="):
             arguments.compiler = argument.split("=", 1)[1]
+        elif argument == "--ffmpeg-source" or argument.startswith("--ffmpeg-source="):
+            if argument == "--ffmpeg-source":
+                index += 1
+                if index == len(argv):
+                    raise UsageError("Missing value for '--ffmpeg-source'.")
+                arguments.ffmpeg_source = argv[index]
+            else:
+                arguments.ffmpeg_source = argument.split("=", 1)[1]
+            if arguments.ffmpeg_source not in ("git", "stable"):
+                raise UsageError("'--ffmpeg-source' requires 'git' or 'stable'.")
         elif argument == "--generic":
             arguments.cpu_target = "generic"
         elif argument == "--cpu-target":

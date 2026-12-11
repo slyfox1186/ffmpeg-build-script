@@ -145,6 +145,14 @@ DOTENV_SETTINGS = (
     ),
     Setting(
         _LOOKUPS,
+        "FFMPEG_SOURCE",
+        "",
+        "latest master commit",
+        "Leave unset to build the newest FFmpeg master commit. Set to stable for the "
+        "newest stable release. The --ffmpeg-source option overrides this setting.",
+    ),
+    Setting(
+        _LOOKUPS,
         "VERSION_CHECK_MAX_TIME",
         "15",
         "15",

@@ -185,7 +185,9 @@ def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[P
     return "\n".join([header, *lines])
 
 
-def validate_build_settings(selection: Selection, debug_value: str) -> None:
+def validate_build_settings(
+    selection: Selection, debug_value: str, ffmpeg_source: str = "git"
+) -> None:
     """Check everything derivable from the request alone.
 
     These run before the first host mutation, so an unsatisfiable build fails
@@ -200,6 +202,9 @@ def validate_build_settings(selection: Selection, debug_value: str) -> None:
     # nothing, such as the documented "with no action, print help".
     if debug_value not in ("ON", "OFF"):
         issues.append(f"'FFMPEG_BUILD_DEBUG' must be 'ON' or 'OFF'; got '{debug_value}'")
+
+    if ffmpeg_source not in ("git", "stable"):
+        issues.append(f"FFMPEG_SOURCE must be 'git' or 'stable', got '{ffmpeg_source}'")
 
     cuda_install = os.environ.get("CUDA_INSTALL", "ask")
     if cuda_install not in ("ask", "always", "never"):
@@ -831,7 +836,18 @@ class Orchestrator:
         install_audio_libraries(context)
         install_video_libraries(context)
         install_image_libraries(context)
-        FFmpegStage(context).run()
+        try:
+            FFmpegStage(context).run()
+        except BuildError as error:
+            if context.ffmpeg_source == "stable":
+                setting = "the --ffmpeg-source option"
+                if os.environ.get("FFMPEG_SOURCE") == "stable":
+                    setting = "FFMPEG_SOURCE=stable and any --ffmpeg-source option"
+                error.add_note(
+                    f"To try the latest FFmpeg development commit, remove {setting} "
+                    "and rerun your build."
+                )
+            raise
 
         report_success(context)
         if context.package_enabled("ffmpeg"):
@@ -883,7 +899,7 @@ class Orchestrator:
         # the context parses the environment and long before the first host
         # mutation, so an unsatisfiable build fails without a traceback and
         # without having installed packages or prompted for sudo.
-        validate_build_settings(selection, self.debug_value)
+        validate_build_settings(selection, self.debug_value, arguments.ffmpeg_source)
         cpu_target = arguments.cpu_target or settings.cpu_target
         host_cpu = read_cpu()
         required = target_isa_level(cpu_target)
@@ -908,6 +924,7 @@ class Orchestrator:
             cpu_target=cpu_target,
             host_cpu=host_cpu,
             latest=arguments.latest or settings.latest,
+            ffmpeg_source=arguments.ffmpeg_source,
             nonfree_and_gpl=arguments.nonfree_and_gpl or settings.enable_gpl_and_non_free,
             script_version=SCRIPT_VERSION,
             set_path=arguments.set_path,
@@ -1003,7 +1020,7 @@ class Orchestrator:
 
         # Validate immutable environment inputs before an editing session can
         # save files. Selection requirements remain editable inside the menu.
-        validate_build_settings(Selection(), self.debug_value)
+        validate_build_settings(Selection(), self.debug_value, arguments.ffmpeg_source)
 
         states = selection.states() if selection.has_config else None
         default_path = (
@@ -1118,6 +1135,7 @@ def _report_failure(orchestrator: Orchestrator, error: BuildError) -> None:
     context = orchestrator.context
     in_progress = context.package_in_progress if context is not None else ""
     detail = [str(error)]
+    detail.extend(getattr(error, "__notes__", ()))
     traceback = error.__traceback__
     frames = []
     while traceback is not None:
