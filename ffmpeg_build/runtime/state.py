@@ -75,7 +75,10 @@ def publish_atomically(target: Path, content: str, *, mode: int = 0o600) -> None
     filesystem actually holds.
     """
     directory = target.parent
-    handle, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=directory)
+    try:
+        handle, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=directory)
+    except OSError as error:
+        raise BuildError(f"Unable to stage '{target}' for writing: {error}") from error
     temporary = Path(temporary_name)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:

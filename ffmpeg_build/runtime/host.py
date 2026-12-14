@@ -266,12 +266,14 @@ def read_memory(
     for directory in _cgroup_directories(proc_cgroup, cgroup_root):
         maximum = _read_first_line(directory / "memory.max")
         current = _read_first_line(directory / "memory.current")
-        if maximum is None or not maximum.isdigit():
+        if maximum is None or not maximum.isdecimal():
             continue
-        if limit is None or int(maximum) < limit:
-            limit = int(maximum)
-        if current is not None and current.isdigit():
-            available = min(available, max(0, int(maximum) - int(current)))
+        ceiling = int(maximum)
+        if limit is None or ceiling < limit:
+            limit = ceiling
+        # Even without a usage reading the entire cgroup cannot exceed its ceiling.
+        used = int(current) if current and current.isdecimal() else 0
+        available = min(available, max(0, ceiling - used))
     if limit is not None and limit >= total:
         limit = None
     return HostMemory(total=total, available=available, cgroup_limit=limit)

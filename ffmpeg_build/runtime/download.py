@@ -165,16 +165,14 @@ class Downloader:
         self._unregister = unregister_temporary or (lambda _path: None)
 
     @contextlib.contextmanager
-    def temporary_settings(self, **overrides: int) -> Iterator[None]:
-        """Tighten transfer limits for one recipe.
-
-        Recipes with a fallback host (the font packages, pkgconf, x265) try
-        two mirrors in sequence, so the first attempt has to give up quickly;
-        waiting out the default half-hour timeout on a mirror that is simply
-        down would stall the build for no benefit.
-        """
+    def quick_mirror(self) -> Iterator[None]:
+        """Bound the first mirror attempt without increasing a user's shorter timeouts."""
         previous = self.settings
-        self.settings = previous.replace(**overrides)
+        self.settings = previous.replace(
+            connect_timeout=min(previous.connect_timeout, 3),
+            max_time=min(previous.max_time, 45),
+            retry=0,
+        )
         try:
             yield
         finally:
@@ -547,7 +545,7 @@ class Downloader:
         """
         name = filename or url.rsplit("/", 1)[-1]
         name = name.split("?", 1)[0]
-        if not _ARCHIVE_NAME.match(name):
+        if not _ARCHIVE_NAME.fullmatch(name):
             raise BuildError(f"Invalid download filename: '{name}'.")
         if not name.endswith(SUPPORTED_ARCHIVE_SUFFIXES):
             raise BuildError(f"Unsupported archive format: '{name}'.")
@@ -611,7 +609,8 @@ class Downloader:
                 if cached is not None:
                     return cached
         self.logger.debug(f"Checking the cache for '{archive_file}' before trying '{primary_url}'.")
-        source = self.try_download(primary_url, archive_file)
+        with self.quick_mirror():
+            source = self.try_download(primary_url, archive_file)
         if source is not None:
             return source
         self.logger.warn(

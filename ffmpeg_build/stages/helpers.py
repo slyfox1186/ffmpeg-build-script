@@ -15,16 +15,6 @@ from ..runtime.paths import safe_remove_tree
 _PC_NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
 _LINKER_FLAG = re.compile(r"^-l[A-Za-z0-9_+.-]+$")
 
-# For a first download attempt that has a fallback behind it: give up quickly
-# rather than wait out the default half-hour transfer timeout on a host that is
-# down. Small source archives only.
-QUICK_MIRROR_SETTINGS = {
-    "connect_timeout": 3,
-    "max_time": 45,
-    "retry": 0,
-    "retry_delay": 3,
-}
-
 
 def pre_c23_cflags(context: BuildContext) -> dict[str, str]:
     """CFLAGS override for a recipe whose C source is invalid under C23.
@@ -355,7 +345,8 @@ def install_rustup(context: BuildContext) -> None:
         ]
     )
     context.path_prepend(cargo_home / "bin")
-    report = context.runner.capture(["rustc", "--version"]).stdout.strip()
+    probe = context.runner.capture(["rustc", "--version"])
+    report = probe.stdout.strip() if probe.returncode == 0 else ""
     if not report.startswith(f"rustc {rust_version} "):
         raise BuildError(
             f"Expected isolated Rust '{rust_version}', got '{report or 'unavailable'}'."
@@ -369,8 +360,10 @@ def check_and_install_cargo_c(context: BuildContext) -> None:
     context.path_prepend(cargo_c_root / "bin")
 
     def installed_version() -> str:
-        report = context.runner.capture(["cargo", "cinstall", "--version"]).stdout
-        parts = report.split("\n", 1)[0].split()
+        probe = context.runner.capture(["cargo", "cinstall", "--version"])
+        if probe.returncode:
+            return ""
+        parts = probe.stdout.split("\n", 1)[0].split()
         return parts[1] if len(parts) > 1 else ""
 
     if installed_version() == cargo_c_version:

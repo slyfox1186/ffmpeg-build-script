@@ -19,7 +19,7 @@ from .cli import (
     usage_text,
 )
 from .config import CLEANUP_COMMAND, BuildSettings, Selection, load_config
-from .runtime.build_lock import take_over_build_lock
+from .runtime.build_lock import take_over_build_lock, track_build_workers
 from .runtime.context import BuildContext
 from .runtime.errors import REPOSITORY_URL, BuildError, SignalStop, UsageError
 from .runtime.exec import Runner, base_environment, notify_failure
@@ -165,6 +165,8 @@ def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[P
         for path in old_roots
     )
 
+    if not rows:
+        return "There are no build folders to delete."
     sizes = [_combined_size(paths) for _label, paths, _description in rows]
     shown = ["Unknown size" if size is None else format_size(size) for size in sizes]
     label_width = max(len(label) for label, _paths, _description in rows)
@@ -293,6 +295,10 @@ class Orchestrator:
 
     def resolve_build_root(self) -> None:
         requested = os.environ.get("BUILD_ROOT") or str(self.repo_root / "build")
+        if requested == "~" or requested.startswith("~/"):
+            raise UsageError(
+                "BUILD_ROOT does not expand '~'. Use an absolute path to your build folder."
+            )
         if not requested.startswith("/"):
             requested = str(self.invocation_dir / requested)
         self.build_root = canonicalize(requested)
@@ -335,7 +341,7 @@ class Orchestrator:
             "FFmpeg build-root marker."
         )
 
-    def initialize_build_root(self) -> None:
+    def initialize_build_root(self, context: BuildContext | None = None) -> None:
         root = self.build_root
         packages = root / "packages"
         workspace = root / "workspace"
@@ -364,11 +370,21 @@ class Orchestrator:
             )
 
         self._lock = DirectoryLock(root)
-        if not take_over_build_lock(self._lock, self.logger):
-            self._lock = None
-            raise BuildError(f"Another process is already using build root '{root}'.")
+        contended = not self._lock.acquire()
+        if contended:
+            # Avoid stopping a build for a request that cannot use its workspace.
+            # The authoritative check and any migration still run under the lock.
+            if context is None or not (root / BUILD_CONTEXT_NAME).is_file():
+                raise BuildError(
+                    f"Another process is initializing '{root}'. Wait for it to finish."
+                )
+            self.ensure_build_context(context, check_only=True)
+            if not take_over_build_lock(self._lock, self.logger):
+                raise BuildError(f"Another process is already using build root '{root}'.")
 
         self._lock.assert_current()
+        if contended and context is not None:
+            self.ensure_build_context(context, check_only=True)
         # Repeated under the lock against a concurrent change; the first call
         # already gave any warning.
         self.validate_build_root(quiet=True)
@@ -382,6 +398,11 @@ class Orchestrator:
             if managed.is_symlink():
                 raise BuildError(f"Refusing symlink at managed build path '{managed}'.")
 
+        for directory in (packages, workspace):
+            if directory.exists() and not directory.is_dir():
+                raise BuildError(
+                    f"The build needs a directory at '{directory}'. Move the conflicting file and retry."
+                )
         if log_file.exists() and not log_file.is_file():
             raise BuildError(f"Build log path is not a regular file: '{log_file}'.")
         marker = root / BUILD_ROOT_MARKER_NAME
@@ -456,7 +477,7 @@ class Orchestrator:
             context.selection.states(),
         )
 
-    def ensure_build_context(self, context: BuildContext) -> None:
+    def ensure_build_context(self, context: BuildContext, *, check_only: bool = False) -> None:
         context_file = context.cwd / BUILD_CONTEXT_NAME
         if context_file.is_symlink():
             raise BuildError(f"Refusing symlink build-context file '{context_file}'.")
@@ -468,6 +489,8 @@ class Orchestrator:
 
         current = self.current_build_context(context)
         if not context_file.is_file():
+            if check_only:
+                raise BuildError(f"The running build has no settings record at '{context_file}'.")
             try:
                 has_build_state = any(context.workspace.iterdir()) or any(
                     entry.name.endswith((".done", ".pin"))
@@ -510,7 +533,8 @@ class Orchestrator:
                 f"Run '{CLEANUP_COMMAND}' before rebuilding."
             ) from None
 
-        self._adopt_context(context, context_file, current, previous, added_packages)
+        if not check_only:
+            self._adopt_context(context, context_file, current, previous, added_packages)
 
     def _publish_context(self, context_file: Path, payload: str) -> None:
         publish_atomically(context_file, payload)
@@ -589,8 +613,14 @@ class Orchestrator:
         protected = {selected, *selected.parents}
         candidates: list[Path] = []
 
+        unknown_subtree = False
+
         def keep_unreadable(error: OSError) -> None:
+            nonlocal unknown_subtree
             # An unreadable subtree could contain a marked workspace.
+            if error.filename is None:
+                unknown_subtree = True
+                return
             path = Path(error.filename)
             protected.add(path)
             protected.update(path.parents)
@@ -622,6 +652,11 @@ class Orchestrator:
             ):
                 candidates.append(path)
 
+        if unknown_subtree:
+            self.logger.warn(
+                "Could not identify an unreadable directory. Keeping all checkout caches."
+            )
+            return []
         # The walk visits parents first. Removing a cache also removes its nested caches.
         targets: set[Path] = set()
         for path in candidates:
@@ -812,25 +847,26 @@ class Orchestrator:
                 note = "disabled by NO_COLOR"
             elif os.environ.get(name) != value:
                 if name in ("CUDA_INSTALL", "CUDA_ARCH_MODE", "CUDA_ARCHITECTURES"):
-                    note = f"using {os.environ[name]} for this build"
+                    note = f"using {setting_value(name)} for this build"
                 else:
                     note = "overridden by the shell"
             rows.append((name, value, note))
         if rows:
             self.logger.dotenv_settings(rows)
 
+    @track_build_workers()
     def run_build(self, context: BuildContext) -> None:
         self.logger.start_build()
         machine = os.uname().machine
         if machine != "x86_64":
             raise BuildError(f"This build currently supports 'x86_64' only; detected '{machine}'.")
         os.umask(0o022)
-        self.initialize_build_root()
         self.configure_toolchain(context)
         # Before the context check: the record has to hold the flags the build
         # actually uses. A different CPU is caught by the record's native_cpu
         # identity, because `-march=native` reads the same on every machine.
         self.source_compiler_flags(context)
+        self.initialize_build_root(context)
         self.ensure_build_context(context)
         # Last of the pure checks, so this is the first point where a password
         # is worth asking for. Everything above either validates the request or
@@ -1171,14 +1207,14 @@ def main(argv: list[str], *, startup: tuple[dict[str, str], list[str]] | None = 
     except UsageError as error:
         orchestrator.logger.error(str(error))
         return 1
-    except BuildError as error:
+    except (BuildError, OSError) as error:
         _report_failure(orchestrator, error)
         return 1
     finally:
         orchestrator.teardown()
 
 
-def _report_failure(orchestrator: Orchestrator, error: BuildError) -> None:
+def _report_failure(orchestrator: Orchestrator, error: BuildError | OSError) -> None:
     """Report a fatal failure as one record.
 
     The location and the bug-report pointer belong under the message rather

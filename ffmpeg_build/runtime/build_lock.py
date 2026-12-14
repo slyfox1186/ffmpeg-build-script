@@ -6,7 +6,10 @@ import ctypes
 import os
 import signal
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from .errors import BuildError
 from .logging import Logger
@@ -16,6 +19,27 @@ from .paths import DirectoryLock
 # including conda-forge's and python-build-standalone's, omit
 # `signal.pidfd_send_signal` although the kernel provides the call.
 _PIDFD_SEND_SIGNAL_SYSCALL = 424
+_PR_SET_CHILD_SUBREAPER = 36
+_PR_GET_CHILD_SUBREAPER = 37
+
+
+@contextmanager
+def track_build_workers() -> Iterator[None]:
+    """
+    Keep orphaned workers discoverable through /proc even if their group leader exits.
+    Linux reparents them to the closest live subreaper, without passing a lock to them.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    if libc.prctl(_PR_GET_CHILD_SUBREAPER, ctypes.byref(previous), 0, 0, 0) != 0:
+        raise BuildError(f"Cannot check worker tracking: {os.strerror(ctypes.get_errno())}.")
+    if not previous.value and libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise BuildError(f"Cannot enable worker tracking: {os.strerror(ctypes.get_errno())}.")
+    try:
+        yield
+    finally:
+        if not previous.value:
+            libc.prctl(_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
 
 
 def pidfd_send_signal(fd: int, signum: int) -> None:
@@ -97,6 +121,21 @@ def _open_process(pid: int, owner: int) -> _Process:
     return _Process(pid, fd)
 
 
+def _check_ancestors(owner: int) -> None:
+    """A nested invocation must not stop its own process tree during discovery."""
+    pid = os.getppid()
+    while pid > 1:
+        if pid == owner:
+            raise BuildError(f"Refusing to stop an ancestor of this build (PID {owner}).")
+        try:
+            status = Path(f"/proc/{pid}/stat").read_bytes()
+            pid = int(status.rsplit(b")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError) as error:
+            raise BuildError(
+                f"Cannot verify the parent of PID {pid}. Leaving the running build alone."
+            ) from error
+
+
 def _groups_alive(groups: set[int]) -> bool:
     """True while any process of these process groups has not exited."""
     for name in os.listdir("/proc"):
@@ -133,6 +172,7 @@ def take_over_build_lock(lock: DirectoryLock, logger: Logger, *, timeout: float 
         return lock.acquire(timeout=timeout)
     if owner <= 1 or owner == os.getpid():
         raise BuildError(f"Refusing to force-kill build lock owner PID {owner}.")
+    _check_ancestors(owner)
 
     processes: list[_Process] = []
     groups: list[int] = []
@@ -156,7 +196,7 @@ def take_over_build_lock(lock: DirectoryLock, logger: Logger, *, timeout: float 
             process = processes[index]
             index += 1
             if process.pid == os.getpid():
-                raise BuildError("Refusing to kill an ancestor of the current build.")
+                raise BuildError("Refusing to stop the current build.")
             process.send(signal.SIGSTOP)
             while process.status()[0] not in ("T", "t", "Z", "X"):
                 if time.monotonic() >= deadline:

@@ -78,18 +78,26 @@ def load_dotenv(
                 f"{where}: '{name}' is not a setting of this script (see {TEMPLATE_NAME}); ignored."
             )
             continue
-        values[name] = _value(assigned)
+        values[name] = _value(assigned, where)
     for name, value in values.items():
         if value and name not in target:
             target[name] = value
     return warnings
 
 
-def _value(assigned: str) -> str:
+def _value(assigned: str, where: str) -> str:
     text = assigned.strip()
-    if len(text) >= 2 and text[0] in "'\"" and text[0] in text[1:]:
-        return text[1 : text.index(text[0], 1)]
-    return text.split(" #", 1)[0].strip()
+    if text.startswith(("'", '"')):
+        value, closing, tail = text[1:].partition(text[0])
+        if not closing:
+            raise UsageError(f"{where}: missing closing quote.")
+        if tail.strip() and not tail.lstrip().startswith("#"):
+            raise UsageError(f"{where}: unexpected text after the closing quote.")
+    else:
+        value = re.split(r"[ \t]#", assigned, maxsplit=1)[0].strip()
+    if "\x00" in value:
+        raise UsageError(f"{where}: a setting cannot contain a null byte.")
+    return value
 
 
 def render_dotenv_example(script: str, settings: Sequence[Setting]) -> str:

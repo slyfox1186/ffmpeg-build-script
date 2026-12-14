@@ -200,14 +200,22 @@ class SystemSetup:
         absent_here = set(
             release_unavailable_packages(context.operating_system, context.release_codename)
         )
-        pending: list[str] = []
-        for package_name in request.names:
-            if self.apt_package_installed(package_name):
-                continue
+        pending = [name for name in request.names if not self.apt_package_installed(name)]
+        if not pending:
+            self.logger.info("No host packages require installation.")
+            return
+
+        self.apt_update_once()
+        missing: list[str] = []
+        required_unavailable: list[str] = []
+        unavailable: list[str] = []
+        for package_name in pending:
+            if self.apt_package_available(package_name):
+                missing.append(package_name)
             # The archive-verified absence list improves messages only; a
             # package still visible to APT (through a third-party repository,
             # say) keeps the normal installation path.
-            if package_name in absent_here and not self.apt_package_available(package_name):
+            elif package_name in absent_here:
                 if package_name in request.required:
                     guidance = release_absence_guidance(package_name)
                     suffix = f" {guidance}" if guidance else ""
@@ -221,20 +229,6 @@ class SystemSetup:
                     f"'{context.operating_system} {context.release_version}' "
                     f"('{context.release_codename}')."
                 )
-                continue
-            pending.append(package_name)
-
-        if not pending:
-            self.logger.info("No host packages require installation.")
-            return
-
-        self.apt_update_once()
-        missing: list[str] = []
-        required_unavailable: list[str] = []
-        unavailable: list[str] = []
-        for package_name in pending:
-            if self.apt_package_available(package_name):
-                missing.append(package_name)
             elif package_name in request.required:
                 required_unavailable.append(package_name)
             else:

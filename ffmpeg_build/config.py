@@ -111,7 +111,7 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
     if not config_file.is_file():
         raise UsageError(f"Config file not found: '{config_file}'.")
     try:
-        text = config_file.read_bytes().decode("utf-8")
+        text = config_file.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as error:
         raise UsageError(f"Config file is not readable: '{config_file}'. {error}") from error
 

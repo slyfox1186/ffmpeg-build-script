@@ -22,7 +22,6 @@ from ..runtime.state import read_marker_version
 from ..runtime.versioncmp import version_compare
 from ..runtime.versions import is_full_commit
 from .helpers import (
-    QUICK_MIRROR_SETTINGS,
     check_and_install_cargo_c,
     cmake_ninja_install,
     configure_make_install,
@@ -636,7 +635,7 @@ def _download_x265(context: BuildContext, release: str) -> tuple[Path, str | Non
     if commit is None:
         context.logger.info(f"x265: Bitbucket has no {release} tag; downloading from GitHub.")
     else:
-        with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
+        with context.downloader.quick_mirror():
             source = context.downloader.try_download(
                 f"https://bitbucket.org/multicoreware/x265_git/get/{commit}.tar.bz2",
                 f"x265-{release}.tar.bz2",

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -76,12 +77,15 @@ def contract_errors(root: Path) -> list[str]:
     if completed.returncode != 0 or blocks != [completed.stdout]:
         errors.append("README.md CLI block must match live --help byte for byte.")
 
-    stage_text = "\n".join(
-        path.read_text(encoding="utf-8") for path in (root / "ffmpeg_build/stages").glob("*.py")
-    )
+    stage_flags = {
+        node.value
+        for path in (root / "ffmpeg_build/stages").glob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
     for package in registry.PACKAGES.values():
         for flag in package.ffmpeg_flags:
-            if flag not in stage_text:
+            if flag not in stage_flags:
                 errors.append(
                     f"{package.key} advertises {flag}, which is absent from build stages."
                 )

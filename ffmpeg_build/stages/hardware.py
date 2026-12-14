@@ -541,6 +541,8 @@ class HardwareDetection:
 
     def read_cuda_architectures(self, cuda_root: Path) -> list[int]:
         completed = self.runner.capture([str(cuda_root / "bin/nvcc"), "--list-gpu-code"])
+        if completed.returncode:
+            return []
         found = {int(value) for value in re.findall(r"sm_([0-9]+)", completed.stdout)}
         return sorted(found)
 
@@ -603,6 +605,8 @@ class HardwareDetection:
         completed = self.runner.capture(
             ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
         )
+        if completed.returncode:
+            return []
         architectures: list[int] = []
         for line in completed.stdout.splitlines():
             capability = line.strip()

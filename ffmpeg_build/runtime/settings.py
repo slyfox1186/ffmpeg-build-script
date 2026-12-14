@@ -220,11 +220,11 @@ def read_build_settings(root: Path) -> tuple[dict[str, str], list[str]]:
 
 
 def setting_value(name: str) -> str:
-    return os.environ.get(name, DEFAULTS[name])
+    return os.environ.get(name) or DEFAULTS[name]
 
 
 def integer_setting(name: str) -> int:
-    return int(os.environ.get(name) or DEFAULTS[name])
+    return int(setting_value(name))
 
 
 def parse_integer(value: str, *, minimum: int = 1, maximum: int = sys.maxsize) -> int | None:

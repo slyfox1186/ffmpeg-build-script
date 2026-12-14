@@ -38,6 +38,16 @@ uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
 
 ## Current changes
 
+The builder rejects malformed quoted settings before applying the file and
+reports the affected line. A cgroup memory limit still caps parallel jobs if
+the current usage is unreadable. Failed GPU and Rust tool probes discard any
+partial output.
+
+The builder refreshes APT metadata before deciding whether a missing package
+is available. It accepts UTF-8 configuration files with a byte-order mark.
+When a second build targets a busy workspace, it checks compatibility before
+attempting takeover and refuses to stop a parent build.
+
 Build output starts with the version banner, including when the launcher
 needs to select Python or the builder adopts an existing workspace. The
 banner also appears first in the new build log.
@@ -793,8 +803,10 @@ BUILD_ROOT=./path/to/ffmpeg-build \
   python3 build-ffmpeg.py --build --config ./custom.toml
 ```
 
-A relative `BUILD_ROOT` is resolved from the invocation directory, not from the
-script's directory.
+A relative `BUILD_ROOT` starts in the directory where you invoked the script.
+Use an absolute path in `.env` for a folder under your home directory.
+The builder rejects a literal `~/` prefix because the settings file does
+not expand shell expressions.
 
 A successful build ends by calling cleanup. It first deletes the temporary
 cache folders inside the checkout (`ffbuild/`, `__pycache__/`, `.mypy_cache/`,
@@ -1070,13 +1082,17 @@ cache writes. A locally recorded SHA-256 detects cache damage or tampering
 between runs; it is not a substitute for an upstream signature. Git snapshot
 builds are cloned transactionally and recorded by commit.
 
-Starting a build automatically force-kills a competing build that owns the same
-build-root lock, including its worker processes, before acquiring the lock.
+When a build root is busy, the new build first checks the saved settings.
+Missing or incompatible settings leave the running build alone. A compatible
+request automatically force-kills the competing build and its workers, then
+acquires the lock and checks the settings again before updating the workspace.
 The owner is identified by the kernel lock record and process descriptors are
 pinned before signalling. Unrelated processes and other build roots are left
-alone. A worker whose parent already exited is still found: every command runs
-in a process group of its own, and each group is stopped and killed while its
-stopped leader keeps the group ID from being reused. If a worker belongs to
+alone. Each command runs in its own process group. During a build the launcher
+acts as a Linux child subreaper, so workers whose parents exit remain visible
+to the builder even after their group leader exits. Takeover checks those
+workers individually and signals a whole group only while its leader is
+stopped. If a worker belongs to
 another user (sudo and the privileged step it runs) or cannot be stopped,
 takeover fails, names the build to wait for or stop, and surviving stopped
 processes are resumed. Host installation locks still wait
@@ -1242,6 +1258,11 @@ the projects it invokes:
 - [pip repeatable-install guidance](https://pip.pypa.io/en/stable/topics/repeatable-installs/)
 
 ## HTTP retrieval
+
+For small archives with a fallback mirror, the first transfer gets one
+attempt with up to 3 seconds to connect and 45 seconds overall. Shorter
+configured limits still apply. The fallback uses your usual timeouts and
+retry settings.
 
 Archive and release-index downloads, CUDA/Rust installer downloads, and Git
 HTTPS retrieval use each client's native user-agent. A browser identity causes

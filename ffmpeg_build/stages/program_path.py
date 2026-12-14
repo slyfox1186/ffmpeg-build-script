@@ -43,8 +43,11 @@ def resolve_program(name: str, path_value: str, invocation_dir: Path) -> Path | 
     for entry in path_value.split(":"):
         directory = Path(entry) if entry.startswith("/") else invocation_dir / entry
         candidate = directory / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        except PermissionError:
+            continue
     return None
 
 
@@ -169,13 +172,8 @@ def update_links(link_dir: Path, install_bin: Path) -> list[str]:
             continue
         if target.is_file() and os.access(target, os.X_OK):
             if not ours:
-                # The directory is private to this user, and the host-mutation
-                # lock serializes builds, so a per-process name cannot collide.
-                temporary = link_dir / f".{name}.{os.getpid()}"
-                if os.path.lexists(temporary):
-                    temporary.unlink()
-                os.symlink(target, temporary)
-                os.replace(temporary, link)
+                # Creating a link is atomic and refuses to overwrite a concurrent entry.
+                os.symlink(target, link)
         elif ours:
             link.unlink()
     foreign.extend(
@@ -218,7 +216,7 @@ def append_block(rc_file: Path, block: str) -> str:
                     f"'{target}' has an incomplete or repeated '{BLOCK_START}' block, {_UNCHANGED}"
                 )
             if current:
-                if current.replace("\r\n", "\n") == block:
+                if current.splitlines() == block.splitlines():
                     return "present"
                 return f"'{target}' already has a different '{BLOCK_START}' block, {_UNCHANGED}"
             stream = open(target, "ab")
@@ -293,7 +291,7 @@ def _set_program_path(
             text = rc_file.read_bytes().decode("utf-8", errors="surrogateescape")
         except OSError:
             text = ""
-        managed = bool(existing_block(text))
+        managed = existing_block(text) != ""
     if not hidden and not managed:
         logger.info(
             f"The installed FFmpeg programs already run from '{install_bin}'. "

@@ -25,7 +25,6 @@ from ..runtime.fetchers import (
 from ..runtime.paths import safe_remove_tree
 from ..runtime.versions import GNU_FALLBACK_MIRROR, GNU_PRIMARY_MIRROR, is_full_commit
 from .helpers import (
-    QUICK_MIRROR_SETTINGS,
     configure_make_install,
     ensure_autotools,
     meson_ninja_install,
@@ -294,53 +293,52 @@ def _install_pkg_config(context: BuildContext) -> None:
 
 
 def _download_pkg_config(context: BuildContext, provider: str, version: str) -> Path | None:
-    # Every attempt here has another behind it, so none may stall the build.
-    with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
-        if provider == FREEDESKTOP_SOURCE:
-            name = f"pkg-config-{version}"
-            if context.cloner.restore_cached(FREEDESKTOP_PKG_CONFIG_GIT, name, version):
-                return context.packages / name
-            source = context.downloader.try_download(
-                f"{FREEDESKTOP_PKG_CONFIG_ARCHIVES}/{version}/{name}.tar.bz2",
-                f"{name}.tar.bz2",
-            )
-            if source is not None:
-                return source
-            context.logger.warn(
-                f"Could not use the pkg-config archive. Trying commit {version} from "
-                "the official freedesktop Git repository."
-            )
-            commit = context.cloner.clone(
-                FREEDESKTOP_PKG_CONFIG_GIT,
-                name,
-                "pinned",
-                expected_commit=version,
-                timeout=context.downloader.settings.max_time,
-            )
-            return context.packages / name if commit is not None else None
-        # The uploaded release ships a generated configure and is the smallest
-        # archive; older releases were never uploaded, so the tag snapshot follows.
-        for suffix in ("xz", "gz"):
-            cached = context.downloader.try_cached(f"pkgconf-{version}.tar.{suffix}")
-            if cached is not None:
-                return cached
+    if provider == FREEDESKTOP_SOURCE:
+        name = f"pkg-config-{version}"
+        if context.cloner.restore_cached(FREEDESKTOP_PKG_CONFIG_GIT, name, version):
+            return context.packages / name
         source = context.downloader.try_download(
-            f"{PKGCONF_REPOSITORY}/releases/download/pkgconf-{version}/pkgconf-{version}.tar.xz",
-            f"pkgconf-{version}.tar.xz",
+            f"{FREEDESKTOP_PKG_CONFIG_ARCHIVES}/{version}/{name}.tar.bz2",
+            f"{name}.tar.bz2",
         )
         if source is not None:
             return source
-        return context.downloader.try_download(
-            f"{PKGCONF_REPOSITORY}/archive/refs/tags/pkgconf-{version}.tar.gz",
-            f"pkgconf-{version}.tar.gz",
+        context.logger.warn(
+            f"Could not use the pkg-config archive. Trying commit {version} from "
+            "the official freedesktop Git repository."
         )
+        commit = context.cloner.clone(
+            FREEDESKTOP_PKG_CONFIG_GIT,
+            name,
+            "pinned",
+            expected_commit=version,
+            timeout=context.downloader.settings.max_time,
+        )
+        return context.packages / name if commit is not None else None
+    # The uploaded release ships a generated configure and is the smallest
+    # archive; older releases were never uploaded, so the tag snapshot follows.
+    for suffix in ("xz", "gz"):
+        cached = context.downloader.try_cached(f"pkgconf-{version}.tar.{suffix}")
+        if cached is not None:
+            return cached
+    source = context.downloader.try_download(
+        f"{PKGCONF_REPOSITORY}/releases/download/pkgconf-{version}/pkgconf-{version}.tar.xz",
+        f"pkgconf-{version}.tar.xz",
+    )
+    if source is not None:
+        return source
+    return context.downloader.try_download(
+        f"{PKGCONF_REPOSITORY}/archive/refs/tags/pkgconf-{version}.tar.gz",
+        f"pkgconf-{version}.tar.gz",
+    )
 
 
 def _acquire_pkg_config(
     context: BuildContext, provider: str, version: str
 ) -> tuple[str, str, Path]:
     """Download the selected implementation, or the other one when it is unavailable."""
-    source = _download_pkg_config(context, provider, version)
+    with context.downloader.quick_mirror():
+        source = _download_pkg_config(context, provider, version)
     if source is not None:
         return provider, version, source
     if provider == FREEDESKTOP_SOURCE:

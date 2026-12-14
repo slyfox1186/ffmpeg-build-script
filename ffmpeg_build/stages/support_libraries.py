@@ -16,7 +16,6 @@ from ..runtime.fetchers import (
 )
 from ..runtime.versions import GNU_FALLBACK_MIRROR, GNU_PRIMARY_MIRROR
 from .helpers import (
-    QUICK_MIRROR_SETTINGS,
     cmake_ninja_install,
     configure_make_install,
     ensure_autotools,
@@ -416,21 +415,20 @@ def _install_fonts(context: BuildContext) -> None:
         )
     if context.build("freetype", freetype_version):
         assert freetype_version is not None
-        with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
-            gitlab_url = freetype_gitlab_archive_url(freetype_version)
-            cached = context.downloader.try_cached(gitlab_url.rsplit("/", 1)[-1].split("?")[0])
-            if cached is not None:
-                source = cached
-            elif freetype_source == "gitlab":
-                source = context.downloader.download_with_fallback(
-                    gitlab_url,
-                    freetype_release_archive_url(freetype_version),
-                )
-            else:
-                source = context.downloader.download_with_fallback(
-                    freetype_release_archive_url(freetype_version),
-                    freetype_sourceforge_archive_url(freetype_version),
-                )
+        gitlab_url = freetype_gitlab_archive_url(freetype_version)
+        cached = context.downloader.try_cached(gitlab_url.rsplit("/", 1)[-1].split("?")[0])
+        if cached is not None:
+            source = cached
+        elif freetype_source == "gitlab":
+            source = context.downloader.download_with_fallback(
+                gitlab_url,
+                freetype_release_archive_url(freetype_version),
+            )
+        else:
+            source = context.downloader.download_with_fallback(
+                freetype_release_archive_url(freetype_version),
+                freetype_sourceforge_archive_url(freetype_version),
+            )
         meson_ninja_install(
             context,
             source,
@@ -451,11 +449,10 @@ def _install_fonts(context: BuildContext) -> None:
         raise BuildError("Failed to detect the Fontconfig version from FreeDesktop GitLab.")
     if context.build("fontconfig", fontconfig_version):
         assert fontconfig_version is not None
-        with context.downloader.temporary_settings(**QUICK_MIRROR_SETTINGS):
-            source = context.downloader.download_with_fallback(
-                fontconfig_gitlab_archive_url(fontconfig_version),
-                fontconfig_release_archive_url(fontconfig_version),
-            )
+        source = context.downloader.download_with_fallback(
+            fontconfig_gitlab_archive_url(fontconfig_version),
+            fontconfig_release_archive_url(fontconfig_version),
+        )
         meson_ninja_install(
             context,
             source,

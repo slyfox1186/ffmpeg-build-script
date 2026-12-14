@@ -242,6 +242,14 @@ def managed_process(
         for stream in (process.stdin, process.stdout, process.stderr):
             if stream is not None:
                 stream.close()
+        # Reap exited workers adopted from this command only. The sudo refresh
+        # thread can have another child whose exit status it still needs.
+        if process.returncode is not None:
+            try:
+                while os.waitpid(-process.pid, os.WNOHANG)[0]:
+                    continue
+            except ChildProcessError:
+                pass
 
 
 CANCELLATION_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)

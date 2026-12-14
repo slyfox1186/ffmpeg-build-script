@@ -70,6 +70,12 @@ _TAG_COLOR = {
 }
 _BOLD_TAGS = ("OK", "NOTICE", "WARN", "FAIL", "ERROR", "PROMPT", "ACTION")
 _URL = re.compile(r"(https?://[^\s'\"]+)")
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _safe_text(text: str) -> str:
+    """Keep control sequences in tool diagnostics from reaching the terminal."""
+    return _CONTROLS.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
 
 
 def _is_terminal(stream: TextIO) -> bool:
@@ -324,6 +330,7 @@ class Logger:
 
     def line(self, level: str, message: str, *, stream: TextIO | None = None) -> None:
         """Render one record and append it to the build log."""
+        message = _safe_text(message)
         for index, text in enumerate(message.splitlines() or [""]):
             if index == 0:
                 self._emit(self._tag(level), self._text_parts(text), stream=stream)
@@ -468,7 +475,8 @@ class Logger:
         self._record("SKIP", f"{key} {version} {note}")
 
     def package_failed(self, key: str, version: str, reason: str) -> None:
-        name = f"{key} {version}".strip()
+        name = _safe_text(f"{key} {version}".strip())
+        reason = _safe_text(reason)
         self._emit(
             self._tag("FAIL"),
             [(f"{name}:", "red", True), (" ", "", False), *self._text_parts(reason)],
@@ -609,6 +617,7 @@ class Logger:
 
     def hint(self, message: str) -> None:
         """A dim follow-up under the previous record's text, such as a log location."""
+        message = _safe_text(message)
         self._emit(None, [(message, "dim", False)], indent=self._text_column)
         self._record("INFO", message)
 
@@ -621,6 +630,7 @@ class Logger:
         self.line("WARN", message, stream=self._err)
 
     def error(self, message: str) -> None:
+        message = _safe_text(message)
         lines = message.splitlines() or [""]
         tag = self._tag("ERROR")
         self._emit(tag, self._text_parts(lines[0], "red"), stream=self._err)
