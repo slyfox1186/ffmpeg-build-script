@@ -9,13 +9,13 @@ masquerade as the latest release.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Sequence
 
 from .errors import BuildError
 from .exec import Runner
 from .logging import Logger
+from .settings import DEFAULTS, integer_setting
 from .versioncmp import version_sort
 
 # mirrors.ibiblio.org is deliberately absent: its HTTPS listener stalls TCP
@@ -44,7 +44,13 @@ def is_full_commit(value: str) -> bool:
 class VersionResolver:
     """Queries upstream tag lists and release indexes."""
 
-    def __init__(self, runner: Runner, logger: Logger, *, git_timeout: int = 120) -> None:
+    def __init__(
+        self,
+        runner: Runner,
+        logger: Logger,
+        *,
+        git_timeout: int = int(DEFAULTS["GIT_OPERATION_TIMEOUT"]),
+    ) -> None:
         self.runner = runner
         self.logger = logger
         self.git_timeout = git_timeout
@@ -61,7 +67,7 @@ class VersionResolver:
         which bytes get compiled.
         """
         if max_time is None:
-            max_time = int(os.environ.get("VERSION_CHECK_MAX_TIME") or "15")
+            max_time = integer_setting("VERSION_CHECK_MAX_TIME")
         completed = self.runner.capture(
             [
                 "curl",
@@ -81,8 +87,10 @@ class VersionResolver:
             timeout=max_time + connect_timeout + 10,
         )
         if completed.returncode != 0:
-            if completed.stderr.strip():
-                self.logger.warn(completed.stderr.strip())
+            self.logger.warn(
+                f"Could not read '{url}' (curl exit {completed.returncode}). "
+                f"{completed.stderr.strip() or 'curl returned no error details.'}"
+            )
             return None
         return completed.stdout
 
@@ -193,9 +201,8 @@ class VersionResolver:
             return None
         version = self.select_prefixed_version(tags, prefix, version_pattern)
         if version is None:
-            self.logger.warn(
-                f"github_version: no version found for '{repository}' ('prefix={prefix}')."
-            )
+            suffix = f" starting with '{prefix}'" if prefix else ""
+            self.logger.warn(f"No matching GitHub release tags{suffix} found for '{repository}'.")
         return version
 
     def gitlab_version(
@@ -210,14 +217,13 @@ class VersionResolver:
         tags = self.remote_tag_names(f"{base_url}/{project}.git")
         if tags is None:
             self.logger.warn(
-                f"gitlab_version: failed to fetch tags for '{project}' from '{base_url}'."
+                f"Could not read the GitLab release tags for '{project}' at '{base_url}'."
             )
             return None
         version = self.select_prefixed_version(tags, prefix, version_pattern)
         if version is None:
-            self.logger.warn(
-                f"gitlab_version: no version found for '{project}' ('prefix={prefix}')."
-            )
+            suffix = f" starting with '{prefix}'" if prefix else ""
+            self.logger.warn(f"No matching GitLab release tags{suffix} found for '{project}'.")
         return version
 
     # -- GNU mirrors -----------------------------------------------------

@@ -24,6 +24,7 @@ from typing import IO
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
 from ..runtime.state import publish_atomically
+from ..usage import SCRIPT_NAME
 from .ffmpeg_build import INSTALL_PREFIX, INSTALLED_PROGRAMS
 
 APP_NAME = "ffmpeg-build-script"
@@ -88,7 +89,7 @@ def render_env_script(link_dir: Path) -> str:
     re-prepended its directory. Empty entries elsewhere in PATH are kept.
     """
     quoted = shlex.quote(str(link_dir))
-    return f"""# Managed by build-ffmpeg.py --set-path; rewritten on each run.
+    return f"""# Managed by {SCRIPT_NAME} --set-path; rewritten on each run.
 _ffbs_dir={quoted}
 if [ -d "$_ffbs_dir" ]; then
     if [ -z "${{PATH-}}" ]; then
@@ -115,7 +116,7 @@ def render_block(env_script: Path) -> str:
     quoted = shlex.quote(str(env_script))
     return (
         f"{BLOCK_START}\n"
-        "# Added by build-ffmpeg.py --set-path: runs this build's ffmpeg, ffprobe and\n"
+        f"# Added by {SCRIPT_NAME} --set-path: runs this build's ffmpeg, ffprobe and\n"
         "# ffplay ahead of other copies on PATH. Delete this block to undo.\n"
         f"if [ -f {quoted} ]; then\n"
         f"    . {quoted}\n"
@@ -260,12 +261,13 @@ def apply_program_path(context: BuildContext, invocation_dir: Path) -> None:
     hidden = hidden_programs(os.environ.get("PATH", ""), invocation_dir, install_bin)
     if not context.set_path:
         for name, found in hidden:
-            winner = f"'{found}'" if found is not None else "nothing"
-            logger.warn(f"'{name}' on your PATH runs {winner}, not '{install_bin / name}'.")
+            if found is None:
+                logger.warn(f"Installed '{install_bin / name}', but '{name}' is missing from PATH.")
+            else:
+                logger.warn(f"PATH finds '{found}' before the new '{install_bin / name}'.")
         if hidden:
             logger.hint(
-                "Run the build again with --set-path (-s) to put this build first, "
-                "or remove the other copy."
+                "Run the build again with --set-path (-s) to put this build first in new shells."
             )
         return
     try:
@@ -294,8 +296,8 @@ def _set_program_path(
         managed = bool(existing_block(text))
     if not hidden and not managed:
         logger.info(
-            f"ffmpeg, ffprobe and ffplay already run from '{install_bin}'; "
-            "your shell startup file was not changed."
+            f"The installed FFmpeg programs already run from '{install_bin}'. "
+            "Your shell startup file was not changed."
         )
         return
     if any(character in str(app_dir) for character in ":\n"):
@@ -303,11 +305,6 @@ def _set_program_path(
 
     foreign = update_links(link_dir, install_bin)
     publish_atomically(env_script, render_env_script(link_dir), mode=0o644)
-    for name, found in hidden:
-        before = f"'{found}'" if found is not None else "nothing"
-        logger.info(
-            f"'{name}' ran {before}; new shells run '{link_dir / name}' -> '{install_bin / name}'."
-        )
     if foreign:
         logger.warn(
             f"'{link_dir}' also holds {', '.join(foreign)}, which this script did not create and "
@@ -315,6 +312,10 @@ def _set_program_path(
             "startup file was not changed."
         )
         return
+
+    for name, found in hidden:
+        before = f"PATH currently finds '{found}'" if found else f"PATH cannot find '{name}'"
+        logger.info(f"{before}. '{link_dir / name}' now points to '{install_bin / name}'.")
 
     if rc_file is None:
         shell = os.path.basename(os.environ.get("SHELL", "")) or "your shell"
@@ -340,8 +341,7 @@ def _set_program_path(
         # The shell that started the build keeps its own PATH and command cache.
         context.closing_actions.append(
             (
-                "This terminal still runs the old ffmpeg. Run this now; new terminals "
-                "already use this build:",
+                "Reload your shell settings to use the new build in this terminal.",
                 f"source {shlex.quote(str(rc_file))} && hash -r",
             )
         )

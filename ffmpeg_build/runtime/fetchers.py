@@ -17,6 +17,7 @@ import tomllib
 from dataclasses import dataclass
 
 from .errors import BuildError
+from .settings import integer_setting
 from .versioncmp import version_sort
 from .versions import DEFAULT_VERSION_PATTERN, VersionResolver
 
@@ -79,7 +80,7 @@ class PackageVersions:
         version = self.resolver.scrape_highest(
             "https://download.savannah.gnu.org/releases/freetype/",
             r"freetype-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.(?:xz|gz|bz2)",
-            max_time=int(os.environ.get("FREEDESKTOP_RELEASE_INDEX_MAX_TIME") or "5"),
+            max_time=integer_setting("FREEDESKTOP_RELEASE_INDEX_MAX_TIME"),
             connect_timeout=int(
                 os.environ.get("FREEDESKTOP_RELEASE_CONNECT_TIMEOUT")
                 or os.environ.get("DOWNLOAD_CONNECT_TIMEOUT")
@@ -116,12 +117,12 @@ class PackageVersions:
     def sdl2(self) -> str | None:
         listing = self.resolver.fetch_text("https://www.libsdl.org/release/")
         if listing is None:
-            self.logger.warn("sdl2_repo_version: failed to fetch the SDL release archive.")
+            self.logger.warn("Could not read the SDL2 release list at www.libsdl.org.")
             return None
         matches = re.findall(r"SDL2-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz", listing)
         ordered = version_sort(list(matches), unique=True)
         if not ordered:
-            self.logger.warn("sdl2_repo_version: no SDL2 version found in the SDL release archive.")
+            self.logger.warn("The SDL release list contained no versioned SDL2 source archives.")
             return None
         return ordered[-1]
 
@@ -205,7 +206,7 @@ class PackageVersions:
             r"giflib-([0-9]+\.[0-9]+(?:\.[0-9]+)?)\.tar\.gz",
         )
         if version is None:
-            self.logger.warn("giflib_repo_version: no version found in the SourceForge RSS feed.")
+            self.logger.warn("Could not identify a giflib release in the SourceForge RSS feed.")
         return version
 
     def nasm(self) -> str | None:

@@ -25,6 +25,7 @@ from ..runtime.exec import Runner, base_environment, defer_cancellation
 from ..runtime.host import march
 from ..runtime.logging import Logger, format_duration
 from ..runtime.paths import DirectoryLock, safe_remove_tree
+from ..runtime.settings import integer_setting
 from ..runtime.state import publish_atomically, read_marker_version
 from ..runtime.versions import DEFAULT_VERSION_PATTERN, is_full_commit
 
@@ -60,7 +61,7 @@ def install_prefix_lock(install_prefix: Path | None = None) -> Iterator[None]:
     """
     install_prefix = install_prefix or INSTALL_PREFIX
     lock = DirectoryLock(install_prefix)
-    timeout = int(os.environ.get("HOST_MUTATION_LOCK_TIMEOUT") or "3600")
+    timeout = integer_setting("HOST_MUTATION_LOCK_TIMEOUT")
     if not lock.acquire(timeout=timeout):
         raise BuildError(
             f"Timed out waiting for another build to finish installing into '{install_prefix}'."
@@ -466,7 +467,7 @@ class FFmpegStage:
                     self.logger.warn(f"Restoring '{target}' failed: {error}")
                     status = 1
                 if status == 0:
-                    self.logger.warn(f"Restored the previous state of '{target}'.")
+                    self.logger.notice(f"Restored the previous state of '{target}'.")
                 else:
                     restored = False
                     self.logger.warn(f"Could not restore '{target}'.")
@@ -521,7 +522,10 @@ class FFmpegStage:
                         outcome += f" Recovery files remain at '{backup_dir}'."
                 if isinstance(error, BuildError):
                     raise BuildError(f"{error} {outcome}") from error
-                self.logger.warn(outcome)
+                if restored:
+                    self.logger.notice(outcome)
+                else:
+                    self.logger.warn(outcome)
                 raise
             if existing:
                 self.discard_backup(backup_dir)
@@ -548,7 +552,9 @@ class FFmpegStage:
         self.logger.banner("Building FFmpeg")
 
         if not context.package_enabled("ffmpeg"):
-            self.logger.info("FFmpeg is disabled by config; dependency build is complete.")
+            self.logger.notice(
+                "The configuration selects dependencies only. FFmpeg will not be built."
+            )
             return
 
         if context.ffmpeg_source == "stable":
@@ -587,6 +593,7 @@ class FFmpegStage:
                 self.logger.info(f"Installed FFmpeg version: '{installed_version}'.")
             self.logger.info(f"Selected FFmpeg source: '{ffmpeg_version}'.")
             reason = None
+            report_rebuild = self.logger.warn
             if recorded_version == release_marker:
                 recorded_options = read_configure_receipt(context.packages / CONFIGURE_RECEIPT_NAME)
                 if (
@@ -611,18 +618,20 @@ class FFmpegStage:
                 elif plan_error is not None:
                     raise plan_error
                 elif planned is not None and planned != recorded_options:
+                    report_rebuild = self.logger.notice
                     changes = describe_option_changes(recorded_options, planned)
                     reason = (
                         "FFmpeg's configure options changed since it was built "
                         f"({changes}); rebuilding."
                     )
             elif recorded_version is not None and not context.latest:
+                report_rebuild = self.logger.notice
                 reason = (
                     f"FFmpeg's marker '{recorded_version}' differs from '{release_marker}'. "
                     "Rebuilding."
                 )
             if reason:
-                self.logger.warn(reason)
+                report_rebuild(reason)
                 context.invalidate("ffmpeg")
 
             if not context.build("ffmpeg", release_marker):
@@ -716,7 +725,10 @@ class FFmpegStage:
             base.append("--enable-ffplay")
         else:
             base += ["--disable-ffplay", "--disable-sdl2"]
-            self.logger.warn("SDL2 is unavailable or disabled; 'ffplay' will not be built.")
+            if context.package_enabled("sdl2"):
+                self.logger.warn("SDL2 was selected but could not be found. Skipping ffplay.")
+            else:
+                self.logger.notice("Skipping ffplay because the configuration disables SDL2.")
 
         # Detection runs first because the CUDA path contributes include and
         # library directories that have to be inside the --extra-* flags below.
@@ -836,9 +848,8 @@ class FFmpegStage:
             ):
                 self._require(detected, "--enable-libaribb24")
             elif context.library_exists("aribb24"):
-                self.logger.warn(
-                    "'libaribb24' is only usable with '--enable-gpl-and-non-free' at the "
-                    "version this release ships; omitting it."
+                self.logger.notice(
+                    "Skipping libaribb24 because this version requires --enable-gpl-and-non-free."
                 )
 
         pkgconf_gated = (
@@ -1075,7 +1086,7 @@ def _report_installed(context: BuildContext) -> None:
         ("--enable-avisynth", "AviSynth (.avs)", "libavisynth.so"),
     ):
         if option in configuration:
-            context.logger.info(
+            context.logger.notice(
                 f"{name} input loads '{library}' at run time; install it on the system "
                 "library search path to use it."
             )
@@ -1090,8 +1101,8 @@ def _report_package_summary(context: BuildContext) -> None:
             and context.package_enabled(package.key)
         ]
         if inactive:
-            context.logger.warn(
-                "Selected FFmpeg integrations inactive without GPL/non-free authorization: "
+            context.logger.notice(
+                "Selected integrations inactive because --enable-gpl-and-non-free is off: "
                 + ", ".join(inactive)
             )
 

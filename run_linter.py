@@ -14,6 +14,7 @@ from ffmpeg_build import registry
 from ffmpeg_build.config import BuildSettings, default_states, render_config
 from ffmpeg_build.runtime.dotenv import TEMPLATE_NAME, render_dotenv_example
 from ffmpeg_build.runtime.settings import DOTENV_SETTINGS
+from ffmpeg_build.usage import COMMAND, SCRIPT_NAME, SCRIPT_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parent
 # Developer directories that .gitignore keeps out of the published repository.
@@ -55,11 +56,11 @@ def contract_errors(root: Path) -> list[str]:
     dotenv_template = root / TEMPLATE_NAME
     if not dotenv_template.is_file() or dotenv_template.read_text(
         encoding="utf-8"
-    ) != render_dotenv_example("build-ffmpeg.py", DOTENV_SETTINGS):
+    ) != render_dotenv_example(SCRIPT_NAME, DOTENV_SETTINGS):
         errors.append(f"{TEMPLATE_NAME} differs from render_dotenv_example(); regenerate it.")
 
     completed = subprocess.run(
-        [sys.executable, "-B", str(root / "build-ffmpeg.py"), "--help"],
+        [sys.executable, "-B", str(root / SCRIPT_NAME), "--help"],
         cwd=root,
         env={**os.environ, "NO_COLOR": "1"},
         capture_output=True,
@@ -68,9 +69,9 @@ def contract_errors(root: Path) -> list[str]:
     )
     readme = (root / "README.md").read_text(encoding="utf-8")
     blocks = [
-        block
+        block.replace("<version>", SCRIPT_VERSION, 1)
         for block in re.findall(r"```text\n(.*?)\n```", readme, re.S)
-        if "Usage: python3 build-ffmpeg.py" in block
+        if f"Usage: {COMMAND}" in block
     ]
     if completed.returncode != 0 or blocks != [completed.stdout]:
         errors.append("README.md CLI block must match live --help byte for byte.")

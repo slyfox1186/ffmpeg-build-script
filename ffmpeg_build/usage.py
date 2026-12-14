@@ -8,8 +8,8 @@ interpreter the project can be launched from and must import nothing that does
 not. The launcher's consent question and the build's prompts share
 `read_answer` for the same reason.
 
-The plain layout is a contract. `README.md` reproduces it verbatim and the
-linter diffs the two byte for byte, so the text is wrapped to a fixed WIDTH
+The plain layout is a contract. Apart from the version, the linter checks
+the README example byte for byte, so the text is wrapped to a fixed WIDTH
 rather than to the terminal. Color is added only on top of that layout: the
 escape codes wrap tokens in place and never change the visible text.
 """
@@ -24,7 +24,11 @@ import termios
 import textwrap
 from typing import TextIO
 
-SCRIPT_VERSION = "8.1.3"
+from .runtime.settings import DEFAULTS
+
+SCRIPT_VERSION = "8.1.9"
+SCRIPT_TITLE = f"FFmpeg Build Script {SCRIPT_VERSION}"
+MENU_PACKAGES = ("textual>=8.2.8",)
 SCRIPT_NAME = "build-ffmpeg.py"
 COMMAND = "python3 " + SCRIPT_NAME
 
@@ -95,13 +99,16 @@ ENVIRONMENT = (
     ),
     (
         "CUDA_INSTALL=<mode>",
-        "Install a missing or newer CUDA toolkit: ask, always or never (default: ask)",
+        f"Install a missing or newer CUDA toolkit: ask, always or never (default: {DEFAULTS['CUDA_INSTALL']})",
     ),
-    ("CUDA_ARCH_MODE=<mode>", "GPU code targets: native, all or custom (default: native)"),
+    (
+        "CUDA_ARCH_MODE=<mode>",
+        f"GPU code targets: native, all or custom (default: {DEFAULTS['CUDA_ARCH_MODE']})",
+    ),
     ('CUDA_ARCHITECTURES="<list>"', 'Targets for custom mode, for example "86 89"'),
     (
         "FFMPEG_BUILD_DEBUG=ON",
-        "Stream all command output to the terminal; the build log is still written (default: OFF)",
+        f"Stream all command output to the terminal; the build log is still written (default: {DEFAULTS['FFMPEG_BUILD_DEBUG']})",
     ),
     (".env", "Every setting in .env.example can be saved in a .env file beside this script"),
 )
@@ -262,7 +269,7 @@ def help_lines() -> list[tuple[str, str]]:
             examples.append((BODY, ""))
         examples += [(COMMENT, INDENT + "# " + comment), (BODY, INDENT + command)]
     return (
-        [(BODY, ""), (TITLE, "FFmpeg Build Script " + SCRIPT_VERSION), (BODY, "")]
+        [(BODY, ""), (TITLE, SCRIPT_TITLE), (BODY, "")]
         + [(BODY, "Usage: " + COMMAND + " <action> [options]"), (BODY, "")]
         + [(BODY, line) for line in _wrap(SUMMARY, INDENT)]
         + _section("Actions:", _rows(ACTIONS))
@@ -323,24 +330,28 @@ def expand_short_options(argv: list[str]) -> list[str]:
     return expanded
 
 
-def clear_requested(argv: list[str]) -> bool:
-    """Whether `-C`/`--clear` was given as an option.
-
-    The launcher asks before it answers metadata or resolves an interpreter,
-    so this walk alone keeps `--config --clear` and `-- --clear` from clearing.
-    """
+def _option_requested(argv: list[str], flags: tuple[str, ...]) -> bool:
+    """Ignore option values and everything after the end of options."""
     argv = expand_short_options(argv)
     index = 0
     while index < len(argv):
         argument = argv[index]
         if argument == "--":
             return False
-        if argument in ("-C", "--clear"):
+        if argument in flags:
             return True
         if argument in TAKES_VALUE:
             index += 1
         index += 1
     return False
+
+
+def clear_requested(argv: list[str]) -> bool:
+    return _option_requested(argv, ("-C", "--clear"))
+
+
+def build_requested(argv: list[str]) -> bool:
+    return _option_requested(argv, ("-b", "--build", "-m", "--menu"))
 
 
 def metadata_response(argv: list[str], color: bool = False) -> str | None:

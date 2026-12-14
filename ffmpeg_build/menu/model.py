@@ -13,7 +13,7 @@ from .. import registry
 from ..config import BuildSettings, Selection
 from ..registry import Gate, Package
 from ..runtime.errors import BuildError, UsageError
-from ..runtime.settings import MAX_PROCESS_INTEGER, parse_integer
+from ..runtime.settings import DEFAULTS, MAX_PROCESS_INTEGER, parse_integer
 from ..runtime.state import assert_safe_build_root
 
 
@@ -22,8 +22,8 @@ class LaunchSettings:
     """Session-only options; compiler and licence choices live in BuildSettings."""
 
     jobs: str = ""
-    cuda_install: str = "ask"
-    cuda_arch_mode: str = "native"
+    cuda_install: str = DEFAULTS["CUDA_INSTALL"]
+    cuda_arch_mode: str = DEFAULTS["CUDA_ARCH_MODE"]
     cuda_architectures: str = ""
     build_root: str = ""
 

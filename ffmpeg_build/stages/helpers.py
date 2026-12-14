@@ -126,7 +126,8 @@ def pkgconfig_add_private_lib(context: BuildContext, pc_name: str, extra_lib: st
             break
     if pc_file is None:
         context.logger.warn(
-            f"pkgconfig_add_private_lib: '{pc_name}.pc' not found in workspace; skipping"
+            f"Could not add '{extra_lib}' to the static link flags because the workspace "
+            f"has no '{pc_name}.pc' file."
         )
         return
 
@@ -164,7 +165,7 @@ def pkgconf_include_dir(context: BuildContext, module: str) -> str | None:
     include_dir = context.pkgconf_variable(module, "includedir")
     if include_dir:
         return include_dir
-    context.logger.warn(f"Unable to resolve include dir for pkg-config module '{module}'.")
+    context.logger.warn(f"pkg-config did not report a header directory for '{module}'.")
     return None
 
 
@@ -177,7 +178,7 @@ def pkgconf_library_dir(context: BuildContext, module: str) -> str | None:
     library_dir = context.pkgconf_variable(module, "libdir")
     if library_dir:
         return library_dir
-    context.logger.warn(f"Unable to resolve library dir for pkg-config module '{module}'.")
+    context.logger.warn(f"pkg-config did not report a library directory for '{module}'.")
     return None
 
 

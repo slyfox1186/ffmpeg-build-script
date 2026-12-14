@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Launcher: answer metadata options, pick an interpreter, then run the build.
 
-This is the only file that must parse and run on whatever `python3` the user
-happens to have, so it stays syntactically conservative. Before an interpreter
-of the required version is running it imports only `ffmpeg_build.usage`, which
-is kept parseable on Python 3.10.
+The launcher, help and startup banner must run on Python 3.10 before a
+compatible build interpreter has been selected.
 
 Ordering here is load-bearing. `--clear` clears an interactive terminal first,
 once, before anything is printed. `--help` and `--version` are answered before any
@@ -38,12 +36,9 @@ CONDA_PYTHON_VERSION = "3.14"
 CONDA_CHANNEL = "conda-forge"
 CONDA_ROOTS = ("~/miniconda3", "~/miniforge3", "~/anaconda3")
 
-# Matches the `menu` extra in pyproject.toml; a test keeps the two identical.
-# Command-line builds use only the standard library.
-MENU_PACKAGES = ("textual>=8.2.8",)
-
-# Set across the re-exec so a resolved interpreter cannot resolve again.
+# A PID survives exec. A stale guard from another process must never hide the banner.
 RESOLVED_GUARD = "FFMPEG_BUILD_INTERPRETER_RESOLVED"
+REEXEC_TOKEN = f"exec-{os.getpid()}"
 
 # realpath so a symlinked launcher still finds the checkout's package.
 REPOSITORY_ROOT = os.path.dirname(os.path.realpath(__file__))
@@ -153,6 +148,8 @@ def conda_create_command(root: str) -> list[str]:
 
 
 def create_conda_environment(root: str) -> bool:
+    from ffmpeg_build.usage import MENU_PACKAGES
+
     print("Creating the '%s' conda environment..." % CONDA_ENVIRONMENT)
     created = subprocess.run(conda_create_command(root), check=False, cwd="/")
     python = environment_python(root)
@@ -223,10 +220,20 @@ def existing_conda_interpreter(roots: list[str]) -> str | None:
 
 def offer_conda_environment(root: str) -> str | None:
     """Create the environment with consent; only used when no interpreter fits."""
-    question = "Create conda environment '%s' (python=%s) and install %s? [y/N]: " % (
-        CONDA_ENVIRONMENT,
-        CONDA_PYTHON_VERSION,
-        ", ".join(MENU_PACKAGES),
+    from ffmpeg_build.usage import MENU_PACKAGES
+
+    question = (
+        "The builder needs Python %d.%d or newer. No compatible interpreter was found.\n"
+        "Conda can install Python %s from %s in '%s'.\n"
+        "The launcher will also install %s there for the interactive menu.\n"
+        "Create this environment and continue? Press Enter to stop. [y/N] "
+        % (
+            *REQUIRED_VERSION,
+            CONDA_PYTHON_VERSION,
+            CONDA_CHANNEL,
+            os.path.join(root, "envs", CONDA_ENVIRONMENT),
+            ", ".join(MENU_PACKAGES),
+        )
     )
     if not ask_consent(question):
         sys.stderr.write(
@@ -289,7 +296,7 @@ def report_missing_interpreter() -> None:
 
 
 def reexec(interpreter: str, argv: list[str]) -> None:
-    os.environ[RESOLVED_GUARD] = "1"
+    os.environ[RESOLVED_GUARD] = REEXEC_TOKEN
     # Interpreter options such as -X or -W are not forwarded; the build needs none.
     os.execv(interpreter, [interpreter, os.path.realpath(__file__)] + argv)
 
@@ -310,18 +317,18 @@ def resolve_interpreter() -> str | None:
     return None
 
 
-def clear_terminal() -> None:
+def clear_terminal() -> str | None:
     """Clear an interactive terminal; redirected output never receives escape codes.
 
     A missing or `dumb` TERM is skipped because `clear` cannot work there.
     """
     if os.environ.get("TERM", "") in ("", "dumb"):
-        return
+        return None
     try:
         if not sys.stdout.isatty():
-            return
+            return None
     except (AttributeError, ValueError):
-        return
+        return None
     sys.stdout.flush()
     try:
         completed = subprocess.run(
@@ -333,29 +340,62 @@ def clear_terminal() -> None:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        sys.stderr.write("Warning: unable to clear the terminal: %s\n" % error)
-        return
+        return "Warning: unable to clear the terminal: %s\n" % error
     if completed.returncode != 0:
-        sys.stderr.write("Warning: 'clear' exited with status %d.\n" % completed.returncode)
+        return "Warning: 'clear' exited with status %d.\n" % completed.returncode
+    return None
 
 
 def main(argv: list[str]) -> int:
     if REPOSITORY_ROOT not in sys.path:
         sys.path.insert(0, REPOSITORY_ROOT)
 
-    from ffmpeg_build.usage import clear_requested, color_enabled, metadata_response
+    from ffmpeg_build.usage import (
+        build_requested,
+        clear_requested,
+        color_enabled,
+        metadata_response,
+    )
 
     # Only the first launcher clears; after the re-exec it would erase what
     # interpreter resolution printed, such as a skipped-environment warning.
-    if not os.environ.get(RESOLVED_GUARD) and clear_requested(argv):
-        clear_terminal()
+    resolved = os.environ.get(RESOLVED_GUARD)
+    clear_error = clear_terminal() if not resolved and clear_requested(argv) else None
 
     answer = metadata_response(argv or ["--help"], color_enabled(sys.stdout))
     if answer is not None:
         sys.stdout.write(answer)
+        if clear_error:
+            sys.stderr.write(clear_error)
         return 0
 
-    if not os.environ.get(RESOLVED_GUARD):
+    startup = None
+    if build_requested(argv):
+        from pathlib import Path
+
+        from ffmpeg_build.runtime.errors import UsageError
+        from ffmpeg_build.runtime.logging import Logger
+        from ffmpeg_build.runtime.settings import read_build_settings
+
+        # Only color applies before interpreter selection. Keep the other
+        # settings out of Conda's environment and pass them on to the build.
+        reexecuted = resolved == REEXEC_TOKEN
+        try:
+            startup = read_build_settings(Path(REPOSITORY_ROOT))
+        except UsageError as error:
+            logger = Logger()
+            logger.start_build(already_shown=reexecuted)
+            logger.error(str(error))
+            return 1
+        if not reexecuted:
+            values, _ = startup
+            for name in ("NO_COLOR", "FORCE_COLOR"):
+                if name in values:
+                    os.environ.setdefault(name, values[name])
+            Logger().start_build()
+    if clear_error:
+        sys.stderr.write(clear_error)
+    if not resolved:
         interpreter = resolve_interpreter()
         if interpreter is None:
             return 1
@@ -373,7 +413,7 @@ def main(argv: list[str]) -> int:
 
     from ffmpeg_build.main import main as run_build
 
-    return run_build(argv)
+    return run_build(argv, startup=startup)
 
 
 if __name__ == "__main__":

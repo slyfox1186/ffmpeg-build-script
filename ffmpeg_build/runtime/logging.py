@@ -1,9 +1,10 @@
-"""Terminal and build-log output.
+"""
+Terminal and build-log output.
 
 Every structured record goes through `_emit` and `_record`, so the terminal
 and the build log cannot drift. The terminal reads like a shell session: each
-package opens with an underlined heading, commands echo after `$`, and short
-bracketed tags mark everything else. The log file carries the timeline
+package opens with an underlined heading, setup options appear in groups, and
+other commands echo after `$`. The log file carries the timeline
 instead, a wall-clock and elapsed stamp on every record.
 
     Building libfdk-aac - version 2.0.3
@@ -25,7 +26,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
-from ..usage import color_enabled, read_answer
+from ..usage import SCRIPT_TITLE, color_enabled, read_answer
 from . import shellquote
 
 # Wrapped command arguments hang this far in, clear of the `$ ` prompt, so a
@@ -39,7 +40,9 @@ _TAGS = {
     "STEP": "[STEP]",
     "OK": "[DONE]",
     "INFO": "[INFO]",
+    "NOTICE": "[NOTICE]",
     "DOWNLOAD": DOWNLOAD_TAG,
+    "CONFIGURE": "[CONFIGURE]",
     "SKIP": "[SKIP]",
     "TIME": "[TIME]",
     "DEBUG": "[DEBUG]",
@@ -53,7 +56,9 @@ _TAG_COLOR = {
     "STEP": "blue",
     "OK": "green",
     "INFO": "green",
+    "NOTICE": "cyan",
     "DOWNLOAD": "cyan",
+    "CONFIGURE": "cyan",
     "SKIP": "cyan",
     "TIME": "dim",
     "DEBUG": "dim",
@@ -63,7 +68,7 @@ _TAG_COLOR = {
     "PROMPT": "magenta",
     "ACTION": "yellow",
 }
-_BOLD_TAGS = ("OK", "WARN", "FAIL", "ERROR", "PROMPT", "ACTION")
+_BOLD_TAGS = ("OK", "NOTICE", "WARN", "FAIL", "ERROR", "PROMPT", "ACTION")
 _URL = re.compile(r"(https?://[^\s'\"]+)")
 
 
@@ -164,6 +169,7 @@ class Logger:
         # old log may be truncated, and what it reports belongs in the new one.
         self._pending: list[str] = []
         self._started = time.monotonic()
+        self._build_started = False
         self._out = sys.stdout
         self._err = sys.stderr
         self.out_palette = Palette(color_enabled(sys.stdout))
@@ -333,23 +339,99 @@ class Logger:
             )
         self._record(level, message)
 
-    def _command(
-        self,
-        arguments: Sequence[str],
-        *,
-        stream: TextIO | None = None,
-        quiet: bool = False,
-    ) -> None:
-        words = [shellquote.quote(word) for word in arguments]
-        if not quiet or self.debug_enabled:
+    def _show_settings(self, title: str, rows: list[tuple[str, str]], width: int) -> None:
+        self._emit(None, [(title, "cyan", True)], indent=COMMAND_INDENT)
+        indent = COMMAND_INDENT + 2
+        available = width - indent - len(" = ")
+        longest = max(
+            (len(key) for key, value in rows if len(key) + len(value) <= available), default=0
+        )
+        for key, value in rows:
+            state = value.lower()
+            if state in ("on", "yes", "true", "enabled"):
+                style = "green"
+            elif state in ("off", "no", "false", "disabled"):
+                style = ""
+            else:
+                style = "yellow"
+            shown = (value, style, True)
+            if max(len(key), longest) + len(value) <= available:
+                self._emit(
+                    None,
+                    [(key.ljust(longest), "", False), (" = ", "dim", False), shown],
+                    indent=indent,
+                )
+            else:
+                self._emit(None, [(key, "", False)], indent=indent)
+                self._emit((" " * (indent + 2) + "=", "dim", False), [shown])
+
+    def _show_switches(self, switches: list[str], width: int) -> None:
+        self._emit(None, [("Switches", "cyan", True)], indent=COMMAND_INDENT)
+        indent = COMMAND_INDENT + 2
+        cell = max(map(len, switches)) + 2
+        columns = max(1, (width - indent + 2) // cell)
+        for start in range(0, len(switches), columns):
+            row = switches[start : start + columns]
             parts: list[Fragment] = []
-            for position, (word, shown) in enumerate(zip(arguments, words, strict=True)):
-                if word.startswith(("http://", "https://")):
-                    parts.append((shown, "cyan", False))
-                else:
-                    parts.append((shown, "", position == 0))
-            self._emit(("$", "dim", False), _spaced(parts), stream=stream, indent=COMMAND_INDENT)
-        self._record("RUN", " ".join(words))
+            for index, switch in enumerate(row):
+                enabled = switch.startswith(("--enable-", "--with-"))
+                text = switch if index == len(row) - 1 else switch.ljust(cell)
+                parts.append((text, "green" if enabled else "", False))
+            self._emit(None, parts, indent=indent)
+
+    def _echo(self, words: list[str], *, grouped: bool = False) -> None:
+        parts = [
+            (word, "cyan" if word.startswith(("http://", "https://")) else "", index == 0)
+            for index, word in enumerate(words)
+        ]
+        lead = self._tag("CONFIGURE") if grouped else ("$", "dim", False)
+        self._emit(lead, _spaced(parts), indent=COMMAND_INDENT)
+
+    def _show_command(self, words: list[str]) -> None:
+        width = self._width(self._out)
+        tool = Path(words[0]).name if words else ""
+        if not width:
+            self._echo(words)
+            return
+        if words[:2] == ["meson", "setup"]:
+            start = 3  # The build directory belongs with the command.
+        elif words[:2] in (["sh", "configure"], ["cargo", "cinstall"]):
+            start = 2
+        elif tool in ("cmake", "configure", "Configure", "bootstrap"):
+            start = 1
+        else:
+            self._echo(words)
+            return
+
+        head = words[:start]
+        options: list[tuple[str, str]] = []
+        settings: list[tuple[str, str]] = []
+        switches: list[str] = []
+        for word in words[start:]:
+            key, equals, value = word.partition("=")
+            if tool == "cmake" and not (equals and key.startswith("-D")):
+                head.append(word)
+            elif not equals:
+                switches.append(word)
+            elif (tool == "cmake" and key.startswith("-DCMAKE_")) or (
+                tool == "meson" and key.startswith("--")
+            ):
+                settings.append((key, value or "''"))
+            else:
+                options.append((key, value or "''"))
+
+        if not (options or settings or switches):
+            self._echo(words)
+            return
+        self._echo(head, grouped=True)
+        if options:
+            self._show_settings("Package options", options, width)
+        if settings:
+            title = "Meson settings" if tool == "meson" else "CMake settings"
+            self._show_settings(title, settings, width)
+        if switches:
+            self._show_switches(switches, width)
+        self._blank()
 
     # -- package lifecycle ------------------------------------------------
 
@@ -430,6 +512,23 @@ class Logger:
     def info(self, message: str) -> None:
         self.line("INFO", message)
 
+    def notice(self, message: str) -> None:
+        """Highlight an expected outcome that needs no corrective action."""
+        self.line("NOTICE", message)
+
+    def dotenv_settings(self, rows: Sequence[tuple[str, str, str]]) -> None:
+        self.banner("Custom .env settings")
+        for name, value, note in rows:
+            shown = value if value.isprintable() and " " not in value else repr(value)
+            suffix = f" ({note})" if note else ""
+            self._emit(
+                None,
+                [(f"{name}=", "cyan", True), (shown, "yellow", True), (suffix, "", False)],
+                indent=2,
+            )
+            self._record("INFO", f"{name}={shown}{suffix}")
+        self._blank()
+
     def compiler(self, label: str, banner: str, location: str) -> None:
         """A selected compiler's version banner, highlighted like a package name."""
         self._emit(
@@ -463,13 +562,11 @@ class Logger:
         self.line("SKIP", message)
 
     def run(self, arguments: Sequence[str], *, quiet: bool = False) -> None:
-        """Echo a command as `$ command`.
-
-        A quiet command, such as the download transport already announced by
-        its own record, reaches the terminal only with --debug; the log file
-        records it either way.
-        """
-        self._command(arguments, quiet=quiet)
+        """Group options for display only. The log retains the exact command in execution order."""
+        words = [shellquote.quote(word) for word in arguments]
+        if not quiet or self.debug_enabled:
+            self._show_command(words)
+        self._record("RUN", " ".join(words))
 
     def time(self, message: str, *, quiet: bool = False) -> None:
         if quiet and not self.debug_enabled:
@@ -532,6 +629,16 @@ class Logger:
                 None, self._text_parts(text, "dim"), stream=self._err, indent=len(tag[0]) + 1
             )
         self._record("ERROR", message)
+
+    def start_build(self, *, already_shown: bool = False) -> None:
+        """Keep the title first in the log even if the launcher already printed it."""
+        if self._build_started:
+            return
+        self._build_started = True
+        if already_shown:
+            self._record("INFO", SCRIPT_TITLE)
+        else:
+            self.banner(SCRIPT_TITLE)
 
     def banner(self, text: str) -> None:
         """A boxed section heading that stands out in a long scroll."""

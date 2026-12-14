@@ -18,12 +18,12 @@ from pathlib import Path
 from . import registry
 from .runtime.errors import UsageError
 from .runtime.logging import Logger
+from .usage import COMMAND, SCRIPT_NAME
 
-CLEANUP_COMMAND = "build-ffmpeg.py --cleanup"
+CLEANUP_COMMAND = f"./{SCRIPT_NAME} --cleanup"
 
 _TABLE = re.compile(r"^\[([A-Za-z0-9._-]+)\]$")
 _ASSIGNMENT = re.compile(r"^([A-Za-z0-9_-]+)[ \t]*=[ \t]*(.*)$")
-_COMPILER = re.compile(r"""^(?:"(gcc|clang)"|'(gcc|clang)')$""")
 _QUOTED = re.compile(r"""^(?:"([^"]*)"|'([^']*)')$""")
 _INVALID_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _SUPPORTED_TABLES = ("build", "packages")
@@ -32,7 +32,7 @@ COMPILERS = ("gcc", "clang")
 # are portable: `generic` runs on any x86-64 CPU, and each psABI level on any CPU
 # that implements it.
 CPU_TARGETS = ("native", "generic", "x86-64-v2", "x86-64-v3", "x86-64-v4")
-CPU_TARGET_CHOICES = "'native', 'generic', 'x86-64-v2', 'x86-64-v3' or 'x86-64-v4'"
+CPU_TARGET_CHOICES = ", ".join(map(repr, CPU_TARGETS[:-1])) + f" or {CPU_TARGETS[-1]!r}"
 
 
 class Selection:
@@ -144,34 +144,25 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
         if assignment is None:
             raise UsageError(f"Unsupported config syntax at {location}: '{raw_line}'.")
         key, value_text = assignment.group(1), assignment.group(2)
-        if current_table == "build" and key == "compiler":
-            entry_id = "build.compiler"
+        if current_table == "build" and key in ("compiler", "cpu_target"):
+            entry_id = f"build.{key}"
             if entry_id in seen_entries:
                 raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
             seen_entries.add(entry_id)
-            compiler_match = _COMPILER.fullmatch(value_text)
-            if compiler_match is None:
-                raise UsageError(
-                    f"Invalid compiler at {location}; expected a quoted 'gcc' or 'clang'."
-                )
-            settings.compiler = compiler_match.group(1) or compiler_match.group(2)
-            continue
-        if current_table == "build" and key == "cpu_target":
-            entry_id = "build.cpu_target"
-            if entry_id in seen_entries:
-                raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
-            seen_entries.add(entry_id)
-            target_match = _QUOTED.fullmatch(value_text)
-            target = None
-            if target_match is not None:
-                target = target_match.group(1)
-                if target is None:
-                    target = target_match.group(2)
-            if target not in CPU_TARGETS:
-                raise UsageError(
-                    f"Invalid cpu_target at {location}; expected a quoted {CPU_TARGET_CHOICES}."
-                )
-            settings.cpu_target = target
+            match = _QUOTED.fullmatch(value_text)
+            choice = (match.group(1) or match.group(2)) if match else None
+            if key == "compiler":
+                if choice not in COMPILERS:
+                    raise UsageError(
+                        f"Invalid compiler at {location}; expected a quoted 'gcc' or 'clang'."
+                    )
+                settings.compiler = choice
+            else:
+                if choice not in CPU_TARGETS:
+                    raise UsageError(
+                        f"Invalid cpu_target at {location}; expected a quoted {CPU_TARGET_CHOICES}."
+                    )
+                settings.cpu_target = choice
             continue
         if value_text not in ("true", "false"):
             raise UsageError(f"Unsupported config syntax at {location}: '{raw_line}'.")
@@ -210,25 +201,25 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
 
     logger.info(f"Loaded package selection config: '{config_file}'")
     logger.info(
-        "If you are changing package selections on an existing workspace, run "
-        f"'{CLEANUP_COMMAND}' first to avoid reusing old build artifacts."
+        "If you changed the package selection, use a new build folder or run "
+        f"'{CLEANUP_COMMAND}' first to remove the previous build."
     )
     return LoadedConfig(settings, Selection(explicit, config_file))
 
 
 _TEMPLATE_PREAMBLE = """\
 # Copy this template to custom.toml, edit it, and then run:
-# python3 build-ffmpeg.py --build --config ./custom.toml
+# {command} --build --config ./custom.toml
 #
 # The interactive menu writes this file for you:
-# python3 build-ffmpeg.py --menu
+# {command} --menu
 #
 # This project accepts a deliberately small TOML subset:
 #   [build]
 #   [packages]
 #   key = true|false
-#   compiler = "gcc"|"clang" (only in [build])
-#   cpu_target = "native"|"generic"|"x86-64-v2"|"x86-64-v3"|"x86-64-v4" (only in [build])
+#   compiler = {compilers} (only in [build])
+#   cpu_target = {cpu_targets} (only in [build])
 #
 # Package entries are an explicit allowlist: an omitted key is disabled. A true
 # value either builds the component from source or requests its supported system
@@ -244,7 +235,7 @@ _TEMPLATE_PREAMBLE = """\
 #
 # The build context records these choices. After changing this file for an
 # existing workspace, clean that same build root before rebuilding:
-# python3 build-ffmpeg.py --cleanup
+# {command} --cleanup
 
 [build]
 # C/C++ compiler family. CLI --compiler (or --gcc/--clang) overrides this value.
@@ -275,6 +266,9 @@ def render_config(settings: BuildSettings, states: dict[str, bool]) -> str:
     settings.validate()
     parts = [
         _TEMPLATE_PREAMBLE.format(
+            command=COMMAND,
+            compilers="|".join(f'"{name}"' for name in COMPILERS),
+            cpu_targets="|".join(f'"{name}"' for name in CPU_TARGETS),
             compiler=settings.compiler,
             cpu_target=settings.cpu_target,
             latest="true" if settings.latest else "false",

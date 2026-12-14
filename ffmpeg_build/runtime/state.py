@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 from ..registry import RETIRED_PACKAGES
+from ..usage import SCRIPT_VERSION
 from . import shellquote
 from .errors import BuildError
 from .paths import (
@@ -45,9 +46,19 @@ RETIRED_PACKAGE_FIELDS = frozenset(f"package.{key}" for key in RETIRED_PACKAGES)
 
 # Script versions whose recorded context this release can adopt. These releases
 # changed discovery, diagnostics and FFmpeg integration; dependency ABI and
-# build flags did not move, so the existing dependency builds stay valid and
-# only FFmpeg is reconfigured.
-MIGRATABLE_SCRIPT_VERSIONS = frozenset({"6.0.0", "7.0.0", "8.0.0", "8.1.0", "8.1.1", "8.1.2"})
+# build flags did not move, so the existing dependency builds stay valid.
+# Start a new compatibility range when a patch changes how FFmpeg is built.
+_series, _patch = SCRIPT_VERSION.rsplit(".", 1)
+REUSABLE_FFMPEG_VERSIONS = frozenset(
+    f"{_series}.{patch}" for patch in range(2, int(_patch)) if _series == "8.1"
+)
+MIGRATABLE_SCRIPT_VERSIONS = REUSABLE_FFMPEG_VERSIONS | {
+    "6.0.0",
+    "7.0.0",
+    "8.0.0",
+    "8.1.0",
+    "8.1.1",
+}
 
 # Cap on the differing fields listed in the mismatch message. A changed config
 # can move a hundred of them, and a wall of those buries the one line the reader
@@ -243,6 +254,9 @@ def parse_build_context(text: str) -> dict[str, str]:
         if key in fields:
             raise BuildError(f"Duplicate field '{key}' in the build-context record.")
         fields[key] = value
+    # Older records can contain a manual list even when the mode never used it.
+    if fields.get("cuda_arch_mode") in ("native", "all") and "cuda_architectures" in fields:
+        fields["cuda_architectures"] = shellquote.quote("")
     return fields
 
 

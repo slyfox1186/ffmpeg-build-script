@@ -12,11 +12,13 @@ from types import FrameType
 
 from ..config import BuildSettings, default_states
 from ..runtime.errors import BuildError, SignalStop
+from ..runtime.logging import Logger
+from ..usage import MENU_PACKAGES
 from .model import LaunchSettings, MenuModel
 from .session import MenuResult
 
 
-def _clear_terminal() -> None:
+def _clear_terminal() -> bool:
     """Run clear only after Textual has restored terminal modes and its screen."""
     try:
         completed = subprocess.run(
@@ -29,9 +31,11 @@ def _clear_terminal() -> None:
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f"Warning: unable to clear the terminal: {error}", file=sys.stderr)
-    else:
-        if completed.returncode:
-            print(f"Warning: 'clear' exited with status {completed.returncode}.", file=sys.stderr)
+        return False
+    if completed.returncode:
+        print(f"Warning: 'clear' exited with status {completed.returncode}.", file=sys.stderr)
+        return False
+    return True
 
 
 def run_menu(
@@ -45,7 +49,7 @@ def run_menu(
             "The interactive menu needs a terminal. Edit a TOML file and pass it with '--config' instead."
         )
     if importlib.util.find_spec("textual") is None:
-        command = shlex.join([sys.executable, "-m", "pip", "install", "textual>=8.2.8"])
+        command = shlex.join([sys.executable, "-m", "pip", "install", *MENU_PACKAGES])
         raise RuntimeError(f"The interactive menu requires Textual. Install it using:\n  {command}")
     from .app import MenuApp
 
@@ -81,10 +85,14 @@ def run_menu(
             ) from application.failure
         if application.return_code:
             raise BuildError(f"Terminal menu exited with status {application.return_code}.")
-        return result or application.session.result
+        result = result or application.session.result
     except (KeyboardInterrupt, EOFError):
-        return application.session.result
+        result = application.session.result
     finally:
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)
-        _clear_terminal()
+        cleared = _clear_terminal()
+    if cleared and result.start_build:
+        # The menu erased the launcher's title. Redraw it without duplicating the log entry.
+        Logger().start_build()
+    return result

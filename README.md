@@ -36,6 +36,32 @@ checks that the static archive defines the assembly kernel. libsndfile 1.2.2
 uses its upstream fix for GCC 15 so its ALAC encoder and decoder compile.
 [Upstream libsndfile fix](https://github.com/libsndfile/libsndfile/commit/2251737b3b175925684ec0d37029ff4cb521d302)
 
+## Current changes
+
+Build output starts with the version banner, including when the launcher
+needs to select Python or the builder adopts an existing workspace. The
+banner also appears first in the new build log.
+
+## Changes in 8.1.6
+
+The builder uses bold cyan `[NOTICE]` for important decisions such as enabling
+GPL and non-free components or choosing a compatible CUDA toolkit. Warnings
+remain yellow and go to standard error.
+The Conda, CUDA and cleanup prompts explain what will change before you decide.
+Pressing Enter declines Conda and CUDA installation. Cleanup requires an
+explicit yes or no and asks again if you press Enter.
+
+## Changes in 8.1.5
+
+Adding, editing or removing `CUDA_ARCHITECTURES` no longer requires cleanup
+in `native` or `all` mode, including for workspaces that saved an unused list.
+FFmpeg still checks its actual CUDA compiler flags before reusing a build.
+
+## Changes in 8.1.4
+
+The build now highlights settings from `.env` at startup. Compatible 8.1.2
+and 8.1.3 workspaces keep their completed builds.
+
 ## Changes in 8.1.3
 
 A missing `.done` marker triggers a rebuild. The builder first checks the
@@ -355,7 +381,7 @@ and building prerequisites of Ninja install targets.
 
 ```text
 
-FFmpeg Build Script 8.1.3
+FFmpeg Build Script <version>
 
 Usage: python3 build-ffmpeg.py <action> [options]
 
@@ -494,6 +520,14 @@ Then open `.env`, delete the `# ` in front of each `NAME=value` line you want
 to change, and edit its value. [`.env.example`](.env.example) lists every
 setting with what it does, its allowed values and its default; every value
 shown is the default, so a line uncommented unchanged changes nothing.
+
+At startup, **Custom .env settings** lists each recognized, nonempty assignment
+in the terminal and build log. The last assignment for each name wins.
+The summary marks values overridden by the shell, command line or menu.
+It also flags `CUDA_ARCHITECTURES` when the build uses native or all targets.
+The section only appears when the file supplies at least one setting.
+**Build Configuration** starts a separate section for the build root, CPU,
+memory, parallel jobs, compiler and package selection.
 
 - `.env` sits next to `build-ffmpeg.py` and is ignored by Git.
 - A variable set in the shell wins over `.env` for that run.
@@ -823,7 +857,8 @@ Sratom release checks its required Sord version during configuration.
 Start from [example.toml](./example.toml), which lists every supported package
 key, and save changes in `custom.toml`. The build context records compiler and
 flag choices, the CPU target (and, for `native`, the CPU it was tuned for),
-licensing mode, CUDA targets, and package selections. If any of those inputs
+licensing mode, CUDA mode, the target list in `custom` mode, and package
+selections. If any of those inputs
 change for an existing workspace, including moving a native workspace to a
 different CPU, clean that workspace first:
 
@@ -978,15 +1013,15 @@ CUDA_INSTALL=always python3 build-ffmpeg.py --build \
   --config ./custom.toml
 ```
 
-CUDA code targets come directly from `nvcc --list-gpu-code`, while native GPU
-capabilities come from `nvidia-smi`. FFmpeg embeds its CUDA filters as PTX,
-which `nvcc` emits for one architecture only, so the build compiles for the
-lowest selected target and the driver JIT-compiles it for each GPU at load time.
+By default the builder reads each installed NVIDIA GPU's compute capability
+from `nvidia-smi` and checks it against `nvcc --list-gpu-code`. Leave
+`CUDA_ARCH_MODE` and `CUDA_ARCHITECTURES` unset for automatic detection.
+For example, an RTX 4090 reports 8.9, so the builder selects `compute_89`.
+With both 8.6 and 8.9 GPUs it selects `compute_86`. FFmpeg embeds its CUDA
+filters as PTX for one target, so the builder uses the lowest selected
+capability and the driver compiles the PTX for each GPU at load time.
 
 ```bash
-# Default: all GPUs installed in this host.
-CUDA_ARCH_MODE=native python3 build-ffmpeg.py --build ...
-
 # Every architecture supported by the installed toolkit.
 CUDA_ARCH_MODE=all python3 build-ffmpeg.py --build ...
 
@@ -1072,6 +1107,11 @@ ad hoc linker paths under `/etc`.
 
 ## Validation
 
+The builder version lives in `SCRIPT_VERSION` in `ffmpeg_build/usage.py`.
+The launcher, help, build log, workspace record and setuptools all use that
+value. The README help sample uses `<version>`, which the linter fills in
+before comparing it with the live help.
+
 Install development tools into the project environment, then run the gates:
 
 ```bash
@@ -1126,33 +1166,43 @@ installed program instead of printing command traces with hidden output:
 
 The complete version output for each program is retained in the build log.
 
-The terminal output reads like a shell session:
+The terminal groups each package's configuration options under `[CONFIGURE]`.
+For example, this build of libhwy uses Ninja and disables tests and examples.
 
 ```text
-┌──────────────────────────┐
-│  Installing Image Tools  │
-└──────────────────────────┘
+Building libhwy - version 1.4.0
+===============================
+[INFO] File extracted: 'libhwy-1.4.0.tar.gz'.
+[CONFIGURE] cmake -B build -G Ninja -Wno-dev
+    Package options
+      -DBUILD_TESTING         = OFF
+      -DHWY_ENABLE_EXAMPLES   = OFF
+      -DHWY_ENABLE_TESTS      = OFF
+      -DHWY_FORCE_STATIC_LIBS = ON
+    CMake settings
+      -DCMAKE_INSTALL_PREFIX                   = /build/workspace
+      -DCMAKE_BUILD_TYPE                       = Release
+      -DCMAKE_EXPORT_NO_PACKAGE_REGISTRY       = ON
+      -DCMAKE_EXPORT_PACKAGE_REGISTRY          = OFF
+      -DCMAKE_FIND_USE_PACKAGE_REGISTRY        = OFF
+      -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY = OFF
 
-[SKIP] openjpeg 2.5.4 is already built.
-       /home/user/ffmpeg-build-script/build/packages/openjpeg.done
-
-Building libheif - version 1.23.5 (replacing 1.23.4)
-====================================================
-[INFO] Downloading https://github.com/strukturag/libheif/archive/refs/tags/v1.23.5.tar.gz as
-       'libheif-1.23.5.tar.gz'.
-[INFO] File extracted: 'libheif-1.23.5.tar.gz'.
-$ cmake -DBUILD_DEVELOPMENT_TOOLS=OFF -DBUILD_DOCUMENTATION=OFF -DBUILD_SHARED_LIBS=OFF
-    -DCMAKE_BUILD_TYPE=Release -G Ninja -Wno-dev
 $ ninja -j24 -C build
-$ ninja -C build install
-[DONE] libheif 1.23.5 built in 10s
+$ ninja -j24 -C build install
+[DONE] libhwy 1.4.0 built in 27s
 ```
 
+Package options appear above CMake or Meson settings. Switches such as
+`--enable-static` fill as many columns as the terminal can fit. For the exact
+command in execution order, see the `RUN` record in `build.log` or redirect
+the output to a file.
+
 Sections are boxed, each package opens with an underlined `Building` heading,
-commands echo after `$`, questions wait under `[PROMPT]`, and every other
+other commands echo after `$`, questions wait under `[PROMPT]`, and every other
 record carries a bracketed tag. Colors
 come from the standard ANSI set, so they follow the terminal's theme: green
-headings and `[INFO]`, yellow package names and versions, cyan URLs, yellow
+headings and `[INFO]`, bold cyan `[NOTICE]` for important outcomes that need
+no action, yellow package names and versions, cyan URLs, yellow
 `[WARNING]` and red `[ERROR]`/`[FAILED]`. Long records wrap at the terminal
 width under a hanging indent, breaking between command arguments; redirected
 output is never wrapped. Redirected output, dumb terminals, and a nonempty

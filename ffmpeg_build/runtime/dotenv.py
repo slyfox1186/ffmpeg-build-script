@@ -29,8 +29,12 @@ class Setting:
     section: str
     name: str
     value: str
-    default: str
+    default_note: str
     help: str
+
+    @property
+    def default(self) -> str:
+        return self.value + self.default_note
 
 
 def load_dotenv(

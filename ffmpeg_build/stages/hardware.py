@@ -24,6 +24,7 @@ from pathlib import Path
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
 from ..runtime.paths import safe_remove_tree
+from ..runtime.settings import setting_value
 from ..runtime.versioncmp import version_compare, version_sort
 from .system_setup import APT_SCRIPT_OPTIONS, WSL_LIBRARY_DIRECTORY, SystemSetup
 
@@ -395,31 +396,55 @@ class HardwareDetection:
         if found is None or found.resolve() != root.resolve():
             query = self.runner.capture(["update-alternatives", "--query", "cuda"])
             if query.returncode == 0 and re.search(r"^Status: manual$", query.stdout, re.MULTILINE):
-                self.logger.warn(
+                self.logger.notice(
                     f"'/usr/local/cuda' is set manually to another toolkit; this build uses "
                     f"'{root}'. Run 'sudo update-alternatives --auto cuda' to make CUDA "
                     f"{release.version} the default."
                 )
             else:
-                self.logger.warn(
-                    f"'nvcc' on the build PATH resolves to '{found}', not '{root}'; this build "
-                    f"uses '{root}'."
-                )
+                other = f"found CUDA at '{found}'" if found else "found no default CUDA toolkit"
+                self.logger.warn(f"The builder {other}. This build will use '{root}'.")
         return root
 
-    def _consent(self, install_mode: str, question: str, declined: str) -> bool:
-        """`always` agrees; `ask` asks on a terminal and otherwise warns `declined`."""
+    def _consent(
+        self, install_mode: str, target: CudaRelease, installed: str | None = None
+    ) -> bool:
         if install_mode == "always":
+            self.logger.notice(
+                f"CUDA_INSTALL=always allows installation of CUDA Toolkit {target.version} "
+                "without a prompt. The NVIDIA driver will stay unchanged."
+            )
             return True
+        decline = (
+            f"keep CUDA {installed}" if installed else "continue without compiling CUDA filters"
+        )
         if not sys.stdin.isatty():
-            self.logger.warn(declined)
+            self.logger.notice(
+                f"Cannot ask to install CUDA {target.version} without a terminal. "
+                f"The builder will {decline}. Run interactively to choose or set "
+                "CUDA_INSTALL=always to allow unattended installation."
+            )
             return False
+        if installed is None:
+            self.logger.info("No CUDA toolkit was found. FFmpeg needs it to compile CUDA filters.")
+        elif cuda_series(installed) == target.series:
+            self.logger.info(f"This update replaces CUDA {installed} in the same toolkit series.")
+        else:
+            self.logger.info(f"CUDA {installed} will remain installed alongside the new toolkit.")
+        self.logger.info(
+            "If you answer yes, the builder will use sudo to configure NVIDIA's signed APT "
+            f"repository and install '{target.package}'. The NVIDIA driver will stay unchanged."
+        )
+        self.logger.info(f"Press Enter or answer no to {decline}.")
         try:
-            answer = self.logger.prompt(question)
+            answer = self.logger.prompt(f"Install CUDA Toolkit {target.version} now? [y/N] ")
         except EOFError:
             print()
-            return False
-        return answer.strip().lower() in ("y", "yes")
+            answer = ""
+        if answer.strip().lower() in ("y", "yes"):
+            return True
+        self.logger.notice(f"The builder will {decline}.")
+        return False
 
     def _driver_limit(self, release: CudaRelease, driver_series: str | None) -> str:
         return (
@@ -474,7 +499,7 @@ class HardwareDetection:
                 and version_compare(present, target.version) >= 0
                 and target.root.resolve() != cuda_root.resolve()
             ):
-                self.logger.info(
+                self.logger.notice(
                     f"CUDA {present} is already installed at '{target.root}', but this build "
                     f"uses the default toolkit at '{cuda_root}'."
                 )
@@ -496,12 +521,7 @@ class HardwareDetection:
                         "unknown; run the build in a terminal with 'CUDA_INSTALL=ask' to choose."
                     )
                     return cuda_root
-            if not self._consent(
-                install_mode,
-                f"Install CUDA {target.version} from NVIDIA's signed APT repository? [y/N]: ",
-                f"CUDA {target.version} is available, but input is non-interactive; run the "
-                "build in a terminal to be asked, or set 'CUDA_INSTALL=always'.",
-            ):
+            if not self._consent(install_mode, target, version):
                 return cuda_root
             # Resolved first: installing can repoint `/usr/local/cuda`.
             previous = cuda_root.resolve()
@@ -529,13 +549,13 @@ class HardwareDetection:
 
         Read from the toolkit itself, never from a table of GPU generations.
         """
-        mode = os.environ.get("CUDA_ARCH_MODE", "native")
+        mode = setting_value("CUDA_ARCH_MODE")
         if mode == "native":
             required = self.read_installed_gpu_architectures()
         elif mode == "custom":
             required = [
                 int(value)
-                for value in os.environ.get("CUDA_ARCHITECTURES", "").split()
+                for value in setting_value("CUDA_ARCHITECTURES").split()
                 if value.isdigit()
             ]
         else:
@@ -569,7 +589,7 @@ class HardwareDetection:
         for version in version_sort(list(candidates), reverse=True):
             root = candidates[version]
             if not self._unsupported_targets(root):
-                self.logger.warn(
+                self.logger.notice(
                     f"The CUDA toolkit at '{cuda_root}' cannot compile for "
                     f"{', '.join(f'sm_{value}' for value in dropped)}; this build uses CUDA "
                     f"{version} at '{root}', which can."
@@ -605,7 +625,7 @@ class HardwareDetection:
         if not self.available_architectures:
             raise BuildError("'nvcc' did not report any supported GPU code targets.")
 
-        mode = os.environ.get("CUDA_ARCH_MODE", "native")
+        mode = setting_value("CUDA_ARCH_MODE")
         if mode == "native":
             selected = self.read_installed_gpu_architectures()
             if not selected:
@@ -614,7 +634,7 @@ class HardwareDetection:
         elif mode == "all":
             selected = list(self.available_architectures)
         elif mode == "custom":
-            raw = os.environ.get("CUDA_ARCHITECTURES", "").split()
+            raw = setting_value("CUDA_ARCHITECTURES").split()
             if not raw:
                 raise BuildError(
                     "'CUDA_ARCH_MODE=custom' requires 'CUDA_ARCHITECTURES' (for example: '86 89')."
@@ -650,8 +670,16 @@ class HardwareDetection:
         # lowest selected target is the one that covers every selected GPU.
         lowest = min(seen)
         context.nvidia_arch_flags = f"-gencode arch=compute_{lowest},code=compute_{lowest}"
-        selected_display = " ".join(str(value) for value in selected)
-        self.logger.info(f"CUDA targets: '{selected_display}' (PTX: 'compute_{lowest}').")
+        selected_display = ", ".join(str(value) for value in sorted(seen))
+        source = {"native": "installed GPUs", "all": "CUDA toolkit", "custom": "CUDA_ARCHITECTURES"}
+        self.logger.info(
+            f"CUDA targets from {source[mode]}: {selected_display}. FFmpeg PTX target: compute_{lowest}."
+        )
+        if len(seen) > 1:
+            self.logger.info(
+                "FFmpeg uses one PTX target. The lowest selected capability covers every "
+                "selected GPU."
+            )
         return True
 
     def _nvcc_probe_arguments(self, nvcc: Path, host_flags: list[str], source: Path) -> list[str]:
@@ -723,7 +751,7 @@ class HardwareDetection:
                 )
                 if completed.returncode == 0:
                     context.nvcc_host_flags = " ".join(host_flags)
-                    self.logger.info(
+                    self.logger.notice(
                         f"'nvcc' rejects the default host compiler (GCC {limit} is the newest "
                         f"it supports); compiling CUDA filters with 'gcc-{fallback}'."
                     )
@@ -758,7 +786,7 @@ class HardwareDetection:
 
     def install_cuda(self) -> None:
         context = self.context
-        install_mode = os.environ.get("CUDA_INSTALL", "ask")
+        install_mode = setting_value("CUDA_INSTALL")
         if install_mode not in ("ask", "always", "never"):
             raise BuildError(
                 f"Invalid 'CUDA_INSTALL' value '{install_mode}'; "
@@ -778,8 +806,9 @@ class HardwareDetection:
         if install_mode == "never":
             # No repository lookup either: 'never' leaves CUDA entirely alone.
             if context.cuda_root is None:
-                self.logger.warn(
-                    "NVIDIA GPU detected, but 'CUDA_INSTALL=never' and no toolkit is installed."
+                self.logger.notice(
+                    "No CUDA toolkit was found. CUDA_INSTALL=never prevents installation, "
+                    "so FFmpeg will be built without CUDA filters."
                 )
                 return
             version = self.local_cuda_version(context.cuda_root) or "unknown"
@@ -831,12 +860,7 @@ class HardwareDetection:
                 f"{target.version} is the newest release, and FFmpeg's CUDA filters load only "
                 "when the driver supports it."
             )
-        if not self._consent(
-            install_mode,
-            f"Install CUDA {target.version} from NVIDIA's signed APT repository? [y/N]: ",
-            "NVIDIA GPU detected, but input is non-interactive; "
-            "skipping CUDA toolkit installation.",
-        ):
+        if not self._consent(install_mode, target):
             return
 
         self.install_cuda_toolkit(target)

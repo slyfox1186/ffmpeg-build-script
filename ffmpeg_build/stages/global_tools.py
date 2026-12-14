@@ -307,7 +307,8 @@ def _download_pkg_config(context: BuildContext, provider: str, version: str) -> 
             if source is not None:
                 return source
             context.logger.warn(
-                f"Archive unavailable; trying the official Git repository at {version}."
+                f"Could not use the pkg-config archive. Trying commit {version} from "
+                "the official freedesktop Git repository."
             )
             commit = context.cloner.clone(
                 FREEDESKTOP_PKG_CONFIG_GIT,

@@ -37,6 +37,7 @@ from .paths import (
     path_is_within,
     safe_remove_tree,
 )
+from .settings import DEFAULTS
 from .state import publish_atomically
 
 SUPPORTED_ARCHIVE_SUFFIXES = (".tar", ".tar.bz2", ".tar.gz", ".tar.xz")
@@ -58,17 +59,16 @@ class DownloadSettings:
     def __init__(self, environment: dict[str, str] | None = None) -> None:
         source = environment if environment is not None else dict(os.environ)
 
-        def integer(name: str, default: int) -> int:
-            value = source.get(name, "")
-            return int(value) if value else default
+        def integer(name: str) -> int:
+            return int(source.get(name) or DEFAULTS[name])
 
-        self.connect_timeout = integer("DOWNLOAD_CONNECT_TIMEOUT", 5)
-        self.max_time = integer("DOWNLOAD_MAX_TIME", 1800)
-        self.max_bytes = integer("DOWNLOAD_MAX_BYTES", 1073741824)
-        self.max_extracted_bytes = integer("DOWNLOAD_MAX_EXTRACTED_BYTES", 8 * 1024**3)
-        self.max_members = integer("DOWNLOAD_MAX_MEMBERS", 100000)
-        self.retry = integer("DOWNLOAD_RETRY", 5)
-        self.retry_delay = integer("DOWNLOAD_RETRY_DELAY", 5)
+        self.connect_timeout = integer("DOWNLOAD_CONNECT_TIMEOUT")
+        self.max_time = integer("DOWNLOAD_MAX_TIME")
+        self.max_bytes = integer("DOWNLOAD_MAX_BYTES")
+        self.max_extracted_bytes = integer("DOWNLOAD_MAX_EXTRACTED_BYTES")
+        self.max_members = integer("DOWNLOAD_MAX_MEMBERS")
+        self.retry = integer("DOWNLOAD_RETRY")
+        self.retry_delay = integer("DOWNLOAD_RETRY_DELAY")
 
     def replace(self, **overrides: int) -> DownloadSettings:
         clone = DownloadSettings({})
@@ -85,11 +85,9 @@ def _validate_download_url(url: str) -> None:
 
 
 def archive_output_directory(filename: str) -> str:
-    for suffix in (".tar.bz2", ".tar.gz", ".tar.xz"):
+    for suffix in SUPPORTED_ARCHIVE_SUFFIXES:
         if filename.endswith(suffix):
             return filename[: -len(suffix)]
-    if filename.endswith(".tar"):
-        return filename[: -len(".tar")]
     raise BuildError(f"Unable to derive extraction directory from '{filename}'.")
 
 
@@ -358,7 +356,9 @@ class Downloader:
         # A valid cached archive is reused; a damaged or tampered one is replaced.
         if self.validate_tar_archive(target):
             if archive_checksum_matches(target, checksum_file):
-                self.logger.info(f"{url} already exists and matches its SHA-256 cache record.")
+                self.logger.info(
+                    f"Reusing '{filename}' after verifying its saved SHA-256 checksum."
+                )
                 return True
             if checksum_file.exists() or checksum_file.is_symlink():
                 self.logger.warn(
@@ -415,16 +415,21 @@ class Downloader:
         # The record above names the URL; the transport flags only matter in --debug.
         if self.runner.run_logged(arguments, quiet=True, download=filename) != 0:
             self._discard_partial(temporary)
-            self.logger.warn(f"Failed to download '{filename}'.")
+            self.logger.warn(f"Failed to download '{filename}' from '{url}'.")
             return False
 
         try:
             downloaded_size = temporary.stat().st_size
-        except OSError:
-            downloaded_size = settings.max_bytes + 1
+        except OSError as error:
+            self._discard_partial(temporary)
+            self.logger.warn(f"Could not check the size of '{filename}': {error}")
+            return False
         if downloaded_size > settings.max_bytes:
             self._discard_partial(temporary)
-            self.logger.warn(f"Downloaded '{filename}' exceeds the configured size limit.")
+            self.logger.warn(
+                f"Discarded '{filename}' because its size ({downloaded_size} bytes) exceeds "
+                f"DOWNLOAD_MAX_BYTES={settings.max_bytes}."
+            )
             return False
 
         if not self.validate_tar_archive(temporary):
@@ -436,15 +441,19 @@ class Downloader:
 
         try:
             os.replace(temporary, target)
-        except OSError:
+        except OSError as error:
             self._discard_partial(temporary)
+            self.logger.warn(f"Could not save the verified archive as '{target}': {error}")
             return False
         self._unregister(temporary)
 
         if not write_archive_checksum(target, checksum_file):
             target.unlink(missing_ok=True)
             checksum_file.unlink(missing_ok=True)
-            self.logger.warn("Unable to record the downloaded archive's SHA-256 checksum.")
+            self.logger.warn(
+                f"Removed '{filename}' because its SHA-256 checksum could not be saved "
+                f"in '{checksum_file}'."
+            )
             return False
         return True
 
@@ -601,12 +610,17 @@ class Downloader:
                 cached = self.try_cached(filename)
                 if cached is not None:
                     return cached
-        self.logger.debug(f"Attempting download from primary mirror: '{primary_url}'.")
+        self.logger.debug(f"Checking the cache for '{archive_file}' before trying '{primary_url}'.")
         source = self.try_download(primary_url, archive_file)
         if source is not None:
             return source
-        self.logger.warn(f"Primary mirror failed, trying fallback mirror: '{fallback_url}'.")
+        self.logger.warn(
+            f"Could not prepare '{archive_file}' from the primary mirror. Trying '{fallback_url}'."
+        )
         source = self.try_download(fallback_url)
         if source is not None:
             return source
-        raise BuildError("Failed to download from both primary and fallback mirrors.")
+        raise BuildError(
+            f"Neither mirror supplied a usable source archive for '{archive_file}'. "
+            "Check the download and extraction warnings above."
+        )

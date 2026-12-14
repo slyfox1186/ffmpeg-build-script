@@ -24,6 +24,7 @@ from .git import GitCloner
 from .host import HostCpu, HostMemory
 from .logging import Logger, format_duration
 from .paths import canonicalize, path_is_within, safe_remove_tree
+from .settings import integer_setting
 from .state import read_marker_version, write_marker_version
 from .versions import VersionResolver, is_full_commit
 
@@ -108,7 +109,7 @@ class BuildContext:
 
         self.download_settings = DownloadSettings(dict(os.environ))
         self.resolver = VersionResolver(
-            runner, logger, git_timeout=int(os.environ.get("GIT_OPERATION_TIMEOUT") or "120")
+            runner, logger, git_timeout=integer_setting("GIT_OPERATION_TIMEOUT")
         )
         self.versions = PackageVersions(self.resolver)
         self.downloader = Downloader(
@@ -120,7 +121,7 @@ class BuildContext:
             unregister_temporary=self.unregister_temporary_path,
         )
         self.cloner = GitCloner(
-            clone_timeout=int(os.environ.get("GIT_CLONE_TIMEOUT") or "1800"),
+            clone_timeout=integer_setting("GIT_CLONE_TIMEOUT"),
             operation_timeout=self.resolver.git_timeout,
             runner=runner,
             logger=logger,
@@ -481,8 +482,9 @@ class BuildContext:
             prior_version = read_marker_version(marker) or read_marker_version(self.pin_path(key))
             if prior_version is not None:
                 if key == "m4" and prior_version == "latest":
-                    self.logger.warn(
-                        "Replacing legacy mutable m4 marker with a versioned release marker."
+                    self.logger.notice(
+                        "The saved m4 build has no release number. Checking upstream for a "
+                        "version to record."
                     )
                     marker.unlink(missing_ok=True)
                 elif key == "vapoursynth":
@@ -570,9 +572,11 @@ class BuildContext:
             # detail is debug-only and the run-end summary reports the count.
             self.packages_disabled += 1
             if self.selection.config_file is not None:
-                self.logger.debug(f"{key} is disabled by config '{self.selection.config_file}'.")
+                self.logger.debug(
+                    f"Skipping {key} because '{self.selection.config_file}' excludes it."
+                )
             else:
-                self.logger.debug(f"{key} is disabled by config.")
+                self.logger.debug(f"Skipping {key} because it is outside the package selection.")
             return False
 
         # An empty version leads to broken URLs like `foo-.tar.gz` and confusing
@@ -607,10 +611,15 @@ class BuildContext:
                 return True
             self.packages_already_built += 1
             self.logger.package_reused(
-                key, prior_version, note=f"-> {version} is outdated; keeping the existing build."
+                key,
+                prior_version,
+                note=f"is already built. Keeping it instead of switching to {version}.",
             )
             self.logger.hint(str(marker))
-            self.logger.debug("Rebuild with '--latest', or delete the marker above.")
+            self.logger.debug(
+                f"Use --latest to check all selected packages for updates. Removing the "
+                f"marker above forces {key} to rebuild on the next run."
+            )
             return False
 
         self._start_package_build(key, version)

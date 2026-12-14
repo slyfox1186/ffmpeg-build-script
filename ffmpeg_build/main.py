@@ -21,7 +21,6 @@ from .cli import (
 from .config import CLEANUP_COMMAND, BuildSettings, Selection, load_config
 from .runtime.build_lock import take_over_build_lock
 from .runtime.context import BuildContext
-from .runtime.dotenv import load_dotenv
 from .runtime.errors import REPOSITORY_URL, BuildError, SignalStop, UsageError
 from .runtime.exec import Runner, base_environment, notify_failure
 from .runtime.host import (
@@ -46,15 +45,18 @@ from .runtime.paths import (
 )
 from .runtime.settings import (
     BYPASS_CACHE_DELETE,
-    DOTENV_SETTINGS,
     MAX_PROCESS_INTEGER,
+    integer_setting,
     parse_integer,
     parse_switch,
+    read_build_settings,
+    setting_value,
 )
 from .runtime.state import (
     BUILD_CONTEXT_NAME,
     BUILD_ROOT_MARKER_NAME,
     RETIRED_PACKAGE_FIELDS,
+    REUSABLE_FFMPEG_VERSIONS,
     ContextMismatch,
     assert_safe_build_root,
     build_root_is_adoptable,
@@ -77,7 +79,7 @@ from .stages.ffmpeg_build import (
 from .stages.hardware import HardwareDetection
 from .stages.program_path import apply_program_path
 from .stages.system_setup import SystemSetup
-from .usage import metadata_response
+from .usage import build_requested, metadata_response
 
 _POSITIVE_INTEGER_SETTINGS = (
     "DOWNLOAD_CONNECT_TIMEOUT",
@@ -155,7 +157,7 @@ def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[P
             (
                 _folder_label(build_root, repository),
                 [build_root],
-                "Downloaded sources and compiled libraries",
+                "Sources, compiled libraries, build records and logs",
             )
         )
     rows.extend(
@@ -164,7 +166,7 @@ def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[P
     )
 
     sizes = [_combined_size(paths) for _label, paths, _description in rows]
-    shown = ["" if size is None else format_size(size) for size in sizes]
+    shown = ["Unknown size" if size is None else format_size(size) for size in sizes]
     label_width = max(len(label) for label, _paths, _description in rows)
     size_width = max(len(text) for text in shown)
     lines = [
@@ -173,16 +175,15 @@ def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[P
     ]
     known = [size for size in sizes if size is not None]
     header = (
-        f"Cleanup will free {format_size(sum(known))} by deleting:"
+        f"Deleting these folders would free about {format_size(sum(known))}."
         if len(known) == len(sizes)
-        else "Cleanup will delete:"
+        else "Some folder sizes could not be measured. The total space to free is unknown."
     )
-    lines.append("Your installed FFmpeg and settings are not affected.")
+    if any(path.is_relative_to(repository) for _, paths, _ in rows for path in paths):
+        lines.insert(0, f"Relative paths start in '{repository}'.")
+    lines.append("Your installed FFmpeg programs will stay in place.")
     if build_root is not None:
-        lines.append(
-            f'Answering "no" keeps the {_folder_label(build_root, repository)} folder and makes '
-            "the next build faster."
-        )
+        lines.append("Answer no to keep completed work for the next build.")
     return "\n".join([header, *lines])
 
 
@@ -207,13 +208,13 @@ def validate_build_settings(
     if ffmpeg_source not in ("git", "stable"):
         issues.append(f"FFMPEG_SOURCE must be 'git' or 'stable', got '{ffmpeg_source}'")
 
-    cuda_install = os.environ.get("CUDA_INSTALL", "ask")
+    cuda_install = setting_value("CUDA_INSTALL")
     if cuda_install not in ("ask", "always", "never"):
         issues.append(f"'CUDA_INSTALL' must be 'ask', 'always', or 'never'; got '{cuda_install}'")
 
-    mode = os.environ.get("CUDA_ARCH_MODE", "native")
+    mode = setting_value("CUDA_ARCH_MODE")
     if mode == "custom":
-        values = os.environ.get("CUDA_ARCHITECTURES", "").split()
+        values = setting_value("CUDA_ARCHITECTURES").split()
         if not values:
             issues.append(
                 "'CUDA_ARCH_MODE=custom' requires 'CUDA_ARCHITECTURES' (for example: '86 89')"
@@ -279,8 +280,9 @@ class Orchestrator:
     def __init__(self, repo_root: Path, argv: list[str]) -> None:
         self.repo_root = repo_root
         self.argv = argv
+        self.dotenv_values: dict[str, str] = {}
         self.invocation_dir = Path.cwd()
-        self.debug_value = os.environ.get("FFMPEG_BUILD_DEBUG", "OFF")
+        self.debug_value = setting_value("FFMPEG_BUILD_DEBUG")
         self.logger = Logger(debug=self.debug_value == "ON")
         self.runner = Runner(self.logger, base_environment(), debug=self.debug_value == "ON")
         self.build_root = Path()
@@ -316,16 +318,16 @@ class Orchestrator:
             return
         if legacy_build_root_marker(root / BUILD_ROOT_MARKER_NAME):
             if not quiet:
-                self.logger.warn(
-                    f"'BUILD_ROOT' '{root}' uses a legacy empty marker; this build will upgrade "
-                    "it to a path-bound marker."
+                self.logger.notice(
+                    f"Upgrading the old build marker in '{root}' to record the folder's location. "
+                    "This lets cleanup verify which folder belongs to this build."
                 )
             return
         if build_root_is_adoptable(root):
             if not quiet:
-                self.logger.warn(
-                    f"'{root}' holds only this project's empty scaffolding from an interrupted "
-                    "run; adopting it."
+                self.logger.notice(
+                    f"An interrupted build left only empty build directories in '{root}'. "
+                    "The builder will reuse them."
                 )
             return
         raise BuildError(
@@ -428,6 +430,7 @@ class Orchestrator:
 
     def current_build_context(self, context: BuildContext) -> str:
         environment = context.env
+        cuda_mode = setting_value("CUDA_ARCH_MODE")
         return render_build_context(
             {
                 "script_version": SCRIPT_VERSION,
@@ -439,8 +442,10 @@ class Orchestrator:
                 "cxxflags": environment.get("CXXFLAGS", ""),
                 "cppflags": environment.get("CPPFLAGS", ""),
                 "ldflags": environment.get("LDFLAGS", ""),
-                "cuda_arch_mode": os.environ.get("CUDA_ARCH_MODE", "native"),
-                "cuda_architectures": os.environ.get("CUDA_ARCHITECTURES", ""),
+                "cuda_arch_mode": cuda_mode,
+                "cuda_architectures": (
+                    setting_value("CUDA_ARCHITECTURES") if cuda_mode == "custom" else ""
+                ),
                 "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", ""),
                 "cpu_target": context.cpu_target,
                 # Native code runs only on CPUs like the one that built it, so the
@@ -526,11 +531,10 @@ class Orchestrator:
         """
         previous_fields = parse_build_context(previous)
         previous_version = previous_fields.get("script_version")
-        # 8.1.3 changes cache handling only. The normal receipts still decide FFmpeg reuse.
-        version_changed = previous_version != SCRIPT_VERSION and (
-            previous_version,
-            SCRIPT_VERSION,
-        ) != ("8.1.2", "8.1.3")
+        # These releases share the same build inputs. FFmpeg checks the actual nvcc flags.
+        version_changed = (
+            previous_version != SCRIPT_VERSION and previous_version not in REUSABLE_FFMPEG_VERSIONS
+        )
         reconfigure = version_changed or not RETIRED_PACKAGE_FIELDS.isdisjoint(previous_fields)
         if any(
             previous_fields.get(field) != "latest-stable" for field in ("rust_toolchain", "cargo_c")
@@ -547,7 +551,7 @@ class Orchestrator:
             # C/C++ dependency already was, through `-march=native`.
             if context.marker_path("rav1e").is_file():
                 context.invalidate("rav1e")
-                self.logger.info("rav1e will be rebuilt so its Rust code is tuned for this CPU.")
+                self.logger.notice("rav1e will be rebuilt so its Rust code is tuned for this CPU.")
             reconfigure = True
 
         # Invalidate before publishing: an interruption between these writes
@@ -565,15 +569,15 @@ class Orchestrator:
                 ) from error
 
         self._publish_context(context_file, current)
-        self.logger.info("Adopted this workspace: existing dependency builds remain valid.")
-        self.logger.debug(f"Upgraded '{context_file}' to the current build-context format.")
+        self.logger.notice("Adopted this workspace. Compatible dependencies can be reused.")
+        self.logger.debug(f"Updated the saved build settings in '{context_file}'.")
         if added_packages:
             self.logger.info(
-                "Newly available since that workspace was created: " + ", ".join(added_packages)
+                "Packages added since the previous build: " + ", ".join(added_packages)
             )
         if reconfigure and context.package_enabled("ffmpeg"):
-            self.logger.info(
-                "FFmpeg will be reconfigured and relinked for the updated build integration."
+            self.logger.notice(
+                "The build requirements have changed. The builder will reconfigure and relink FFmpeg."
             )
 
     # -- actions ---------------------------------------------------------
@@ -646,7 +650,9 @@ class Orchestrator:
             )
             return False
         if keep:
-            self.logger.debug(f"{BYPASS_CACHE_DELETE} is set; keeping the cache folders.")
+            self.logger.debug(
+                f"Keeping build tool caches because {BYPASS_CACHE_DELETE} is enabled."
+            )
         return keep
 
     def _sweep_caches(self) -> None:
@@ -670,7 +676,7 @@ class Orchestrator:
             except BuildError as error:
                 self.logger.warn(f"Leaving the cache folder '{cache}' in place: {error}")
                 continue
-            self.logger.debug(f"Deleted '{cache}'.")
+            self.logger.debug(f"Deleted temporary cache directory '{cache}'.")
             deleted += 1
         if deleted:
             freed = f" ({format_size(size)})" if size is not None and deleted == len(caches) else ""
@@ -718,11 +724,11 @@ class Orchestrator:
             elif resolved == repository / "build" and legacy_build_root_marker(
                 resolved / BUILD_ROOT_MARKER_NAME
             ):
-                self.logger.warn("Recognized legacy marker in the default build directory.")
+                self.logger.notice(f"Found an older build marker in '{resolved}'.")
             elif build_root_is_adoptable(resolved):
-                self.logger.warn(
-                    f"'{resolved}' holds only this project's empty scaffolding from an interrupted "
-                    "run; cleaning it up."
+                self.logger.notice(
+                    f"An interrupted build left only empty build directories in '{resolved}'. "
+                    "They can be removed during cleanup."
                 )
             else:
                 raise BuildError(
@@ -730,9 +736,8 @@ class Orchestrator:
                 )
 
             if not sys.stdin.isatty():
-                self.logger.info(
-                    f"Standard input is not interactive; leaving build files in place at "
-                    f"'{resolved}'."
+                self.logger.notice(
+                    f"Cleanup needs confirmation in a terminal. Kept the build files in '{resolved}'."
                 )
                 return
             old_roots = self._old_roots()
@@ -761,9 +766,9 @@ class Orchestrator:
         if not leftovers:
             return
         if not sys.stdin.isatty():
-            self.logger.info(
-                "Standard input is not interactive; old build folders were kept. Run --cleanup "
-                "from a terminal to choose."
+            self.logger.notice(
+                "Cleanup needs confirmation in a terminal. The old build folders were kept. "
+                f"Run '{CLEANUP_COMMAND}' in a terminal to review them."
             )
             return
         self.logger.info(cleanup_summary(canonicalize(self.repo_root), None, leftovers))
@@ -774,19 +779,48 @@ class Orchestrator:
         """Ask until the answer is yes or no; no answer at all deletes nothing."""
         while True:
             try:
-                choice = self.logger.prompt("Delete these folders? (yes/no): ")
+                choice = self.logger.prompt("Permanently delete all listed folders? (yes/no) ")
             except EOFError:
                 print()
-                self.logger.info("No cleanup response received. Build folders were kept.")
+                self.logger.notice("No cleanup response received. Build folders were kept.")
                 return False
             if choice.strip().lower() in ("y", "yes"):
                 return True
             if choice.strip().lower() in ("n", "no"):
                 self.logger.info("Build folders were kept.")
                 return False
-            self.logger.warn("Invalid input. Please enter 'yes' or 'no'.")
+            self.logger.warn("Enter yes to delete the listed folders or no to keep them.")
+
+    def report_dotenv(self, context: BuildContext) -> None:
+        rows = []
+        for name, value in self.dotenv_values.items():
+            note = ""
+            if name == "BUILD_ROOT":
+                # The menu returns an absolute path even when the user left it alone.
+                if canonicalize(self.invocation_dir / value) != context.cwd:
+                    note = "overridden, see the build root below"
+            elif name == "FFMPEG_SOURCE":
+                if context.ffmpeg_source != value:
+                    note = f"using {context.ffmpeg_source} for this build"
+            elif name == "CUDA_ARCHITECTURES" and os.environ.get("CUDA_ARCH_MODE") != "custom":
+                note = (
+                    "ignored, all toolkit targets selected"
+                    if os.environ.get("CUDA_ARCH_MODE") == "all"
+                    else "ignored, native mode detects installed GPUs"
+                )
+            elif name == "FORCE_COLOR" and os.environ.get("NO_COLOR"):
+                note = "disabled by NO_COLOR"
+            elif os.environ.get(name) != value:
+                if name in ("CUDA_INSTALL", "CUDA_ARCH_MODE", "CUDA_ARCHITECTURES"):
+                    note = f"using {os.environ[name]} for this build"
+                else:
+                    note = "overridden by the shell"
+            rows.append((name, value, note))
+        if rows:
+            self.logger.dotenv_settings(rows)
 
     def run_build(self, context: BuildContext) -> None:
+        self.logger.start_build()
         machine = os.uname().machine
         if machine != "x86_64":
             raise BuildError(f"This build currently supports 'x86_64' only; detected '{machine}'.")
@@ -801,21 +835,27 @@ class Orchestrator:
         # Last of the pure checks, so this is the first point where a password
         # is worth asking for. Everything above either validates the request or
         # writes inside a build root the user already owns.
+        self.logger.info("Checking sudo access to install system packages and write to /usr/local.")
         self.runner.require_sudo()
         # After the context check, so a failing run's log survives the abort.
         context.log_file.write_text("", encoding="utf-8")
         self.logger.attach_log(context.log_file)
         self.runner.log_file = context.log_file
 
-        self.logger.banner(f"FFmpeg Build Script {SCRIPT_VERSION}")
+        self.report_dotenv(context)
+        self.logger.banner("Build Configuration")
         self.logger.info(f"Build root: {context.cwd}")
         self.report_host(context)
         self.logger.info(f"Compiler family: {context.compiler}")
         selected = sum(context.selection.states().values())
         self.logger.info(f"Selected packages: {selected} of {len(registry.PACKAGE_NAMES)}")
-        self.logger.info("Completed packages are reused; 'already built' does not mean disabled.")
+        self.logger.info("Packages marked [SKIP] reuse an existing build.")
+        if context.latest:
+            self.logger.info(
+                "Checking selected dependencies for updates because --latest is enabled."
+            )
         if context.nonfree_and_gpl:
-            self.logger.warn("GPL and non-free components are enabled.")
+            self.logger.notice("GPL and non-free components are enabled.")
 
         setup = SystemSetup(context)
         with self.host_mutation_lock():
@@ -889,7 +929,7 @@ class Orchestrator:
         except OSError as error:
             raise BuildError(f"Unable to create the host-mutation lock in '{lock_dir}'.") from error
         lock = DirectoryLock(lock_dir)
-        timeout = int(os.environ.get("HOST_MUTATION_LOCK_TIMEOUT") or "3600")
+        timeout = integer_setting("HOST_MUTATION_LOCK_TIMEOUT")
         if not lock.acquire(timeout=timeout):
             raise BuildError("Timed out waiting for the host-mutation lock; no host changes made.")
         return lock
@@ -984,6 +1024,8 @@ class Orchestrator:
             return 1
 
         arguments = parse_arguments(self.argv)
+        if arguments.build or arguments.menu:
+            self.logger.start_build()
         settings = BuildSettings()
         selection = Selection()
         # Reopening the editor resumes its saved choices. Normal builds still
@@ -1042,9 +1084,9 @@ class Orchestrator:
             launch = LaunchSettings(
                 jobs=str(arguments.jobs) if arguments.jobs else "",
                 build_root=str(self.build_root),
-                cuda_install=os.environ.get("CUDA_INSTALL", "ask"),
-                cuda_arch_mode=os.environ.get("CUDA_ARCH_MODE", "native"),
-                cuda_architectures=os.environ.get("CUDA_ARCHITECTURES", ""),
+                cuda_install=setting_value("CUDA_INSTALL"),
+                cuda_arch_mode=setting_value("CUDA_ARCH_MODE"),
+                cuda_architectures=setting_value("CUDA_ARCHITECTURES"),
             )
             result = run_menu(states, settings, default_path, launch)
         except RuntimeError as error:
@@ -1052,6 +1094,7 @@ class Orchestrator:
         if not result.start_build or result.saved_path is None:
             return 0
 
+        self.logger.start_build()
         loaded = load_config(result.saved_path, self.logger)
         result.launch.validate()
         arguments.compiler = None
@@ -1095,17 +1138,25 @@ def _install_signal_handlers() -> None:
         signal.signal(getattr(signal, signal_name), handler)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, startup: tuple[dict[str, str], list[str]] | None = None) -> int:
     repo_root = Path(__file__).resolve().parent.parent
     # Before the orchestrator exists: it captures the environment its commands
     # inherit and reads FFMPEG_BUILD_DEBUG, and BUILD_ROOT and the timeouts are
     # read from os.environ.
     try:
-        warnings = load_dotenv(repo_root / ".env", DOTENV_SETTINGS)
+        dotenv_values, warnings = startup if startup is not None else read_build_settings(repo_root)
     except UsageError as error:
-        Logger().error(str(error))
+        logger = Logger()
+        if build_requested(argv):
+            logger.start_build()
+        logger.error(str(error))
         return 1
+    for name, value in dotenv_values.items():
+        os.environ.setdefault(name, value)
     orchestrator = Orchestrator(repo_root, argv)
+    if build_requested(argv):
+        orchestrator.logger.start_build(already_shown=startup is not None)
+    orchestrator.dotenv_values = dotenv_values
     for warning in warnings:
         orchestrator.logger.warn(warning)
     _install_signal_handlers()
