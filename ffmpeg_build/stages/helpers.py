@@ -10,6 +10,7 @@ from pathlib import Path
 from ..runtime.buildsys import CMAKE_NO_PACKAGE_REGISTRY_OPTIONS
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
+from ..runtime.exec import probe_detail, transfer_failure
 from ..runtime.paths import safe_remove_tree
 
 _PC_NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
@@ -260,7 +261,9 @@ def setup_python_venv(context: BuildContext, venv_path: Path, requirements: list
 
 def require_release(version: str | None, package: str) -> str:
     if version is None:
-        raise BuildError(f"Unable to resolve the latest stable release of {package}.")
+        raise BuildError(
+            f"Unable to resolve the latest stable release of {package}. Check upstream connectivity and the release metadata before retrying."
+        )
     return version
 
 
@@ -318,7 +321,9 @@ def install_rustup(context: BuildContext) -> None:
         if exit_code != 0:
             installer.unlink(missing_ok=True)
             context.unregister_temporary_path(installer)
-            raise BuildError("Failed to download rustup.")
+            raise BuildError(
+                f"Failed to download rustup from https://sh.rustup.rs. {transfer_failure(exit_code)}"
+            )
         context.execute(
             [
                 "sh",
@@ -346,10 +351,14 @@ def install_rustup(context: BuildContext) -> None:
     )
     context.path_prepend(cargo_home / "bin")
     probe = context.runner.capture(["rustc", "--version"])
-    report = probe.stdout.strip() if probe.returncode == 0 else ""
+    if probe.returncode:
+        raise BuildError(
+            f"Expected isolated Rust '{rust_version}', but rustc --version failed ({probe_detail(probe)}). Check the Rust installation under '{cargo_home}'."
+        )
+    report = probe.stdout.strip()
     if not report.startswith(f"rustc {rust_version} "):
         raise BuildError(
-            f"Expected isolated Rust '{rust_version}', got '{report or 'unavailable'}'."
+            f"Expected isolated Rust '{rust_version}', got '{report or 'unavailable'}'. Check the compiler under '{cargo_home}/bin'."
         )
     context.logger.info(f"Using isolated '{report}'.")
 
@@ -359,9 +368,13 @@ def check_and_install_cargo_c(context: BuildContext) -> None:
     cargo_c_root = context.workspace / "cargo-tools"
     context.path_prepend(cargo_c_root / "bin")
 
-    def installed_version() -> str:
+    def installed_version(*, required: bool = False) -> str:
         probe = context.runner.capture(["cargo", "cinstall", "--version"])
         if probe.returncode:
+            if required:
+                raise BuildError(
+                    f"cargo-c installation did not produce a working cargo cinstall command ({probe_detail(probe)}). Check '{cargo_c_root}/bin'."
+                )
             return ""
         parts = probe.stdout.split("\n", 1)[0].split()
         return parts[1] if len(parts) > 1 else ""
@@ -386,7 +399,8 @@ def check_and_install_cargo_c(context: BuildContext) -> None:
         ]
     )
     context.path_prepend(cargo_c_root / "bin")
-    if installed_version() != cargo_c_version:
+    actual = installed_version(required=True)
+    if actual != cargo_c_version:
         raise BuildError(
-            f"cargo-c installation did not produce the requested version '{cargo_c_version}'."
+            f"cargo-c installation did not produce the requested version '{cargo_c_version}'. Found '{actual or 'no version'}'. Check '{cargo_c_root}/bin'."
         )

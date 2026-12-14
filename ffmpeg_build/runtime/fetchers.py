@@ -161,8 +161,13 @@ class PackageVersions:
             report = tomllib.loads(text)["pkg"]["rust"]["version"]
             version = report.split()[0] if isinstance(report, str) else ""
         except (tomllib.TOMLDecodeError, KeyError, TypeError, IndexError):
+            version = ""
+        if not _THREE_PART.fullmatch(version):
+            self.logger.warn(
+                "The Rust stable channel manifest has no valid pkg.rust.version. Check the response from static.rust-lang.org."
+            )
             return None
-        return version if _THREE_PART.fullmatch(version) else None
+        return version
 
     def cargo_c(self) -> str | None:
         # The official sparse registry includes the full Cargo build metadata
@@ -175,6 +180,9 @@ class PackageVersions:
             for line in text.splitlines():
                 entry = json.loads(line)
                 if not isinstance(entry, dict):
+                    self.logger.warn(
+                        "Expected a package record in the crates.io cargo-c index. Check the registry response."
+                    )
                     return None
                 version = entry.get("vers")
                 if (
@@ -183,7 +191,10 @@ class PackageVersions:
                     and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:\+[A-Za-z0-9.-]+)?", version)
                 ):
                     versions.append(version)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as error:
+            self.logger.warn(
+                f"Invalid JSON in the crates.io cargo-c index ({error}). Check the registry response."
+            )
             return None
         ordered = version_sort(versions, reverse=True, unique=True)
         return ordered[0] if ordered else None
@@ -308,7 +319,9 @@ class PackageVersions:
             "https://code.videolan.org/videolan/x264.git", "refs/heads/stable"
         )
         if commit is None:
-            raise BuildError("Failed to detect x264 stable commit.")
+            raise BuildError(
+                "Failed to detect x264 stable commit. Check that the VideoLAN x264 repository is reachable and still has a stable branch."
+            )
         return commit
 
     def videolan(self, project: str) -> str | None:

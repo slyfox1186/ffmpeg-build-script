@@ -74,7 +74,11 @@ def contract_errors(root: Path) -> list[str]:
         for block in re.findall(r"```text\n(.*?)\n```", readme, re.S)
         if f"Usage: {COMMAND}" in block
     ]
-    if completed.returncode != 0 or blocks != [completed.stdout]:
+    if completed.returncode:
+        errors.append(
+            f"Cannot check README.md because {SCRIPT_NAME} --help failed (status {completed.returncode}): {completed.stderr.strip() or 'Run the launcher with --help to check its output.'}"
+        )
+    elif blocks != [completed.stdout]:
         errors.append("README.md CLI block must match live --help byte for byte.")
 
     stage_flags = {
@@ -117,18 +121,48 @@ def contract_errors(root: Path) -> list[str]:
 
 def main() -> int:
     failed = False
+    try:
+        targets = mypy_targets(REPO_ROOT)
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        print(
+            f"Cannot read mypy targets from pyproject.toml: {error}. Check [tool.mypy].files.",
+            file=sys.stderr,
+        )
+        return 1
     commands = (
         ("ruff", "check", "."),
         ("ruff", "format", "--check", "."),
-        ("mypy", *mypy_targets(REPO_ROOT)),
+        ("mypy", *targets),
     )
     for command in commands:
-        result = subprocess.run([sys.executable, "-m", *command], cwd=REPO_ROOT, check=False)
-        failed |= result.returncode != 0
+        try:
+            result = subprocess.run([sys.executable, "-m", *command], cwd=REPO_ROOT, check=False)
+        except OSError as error:
+            print(
+                f"Cannot run {command[0]} with '{sys.executable}': {error}. Check the project Python environment.",
+                file=sys.stderr,
+            )
+            failed = True
+            continue
+        if result.returncode:
+            print(
+                f"Check '{' '.join(command)}' failed (status {result.returncode}). Review its diagnostics above and rerun the linter.",
+                file=sys.stderr,
+            )
+            failed = True
     try:
         errors = contract_errors(REPO_ROOT)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        errors = [f"Unable to check repository contracts: {error}"]
+    except subprocess.CalledProcessError as error:
+        reason = (
+            error.stderr.decode(errors="replace").strip()
+            if error.stderr
+            else "Check the Git checkout."
+        )
+        errors = [f"Cannot list repository files with Git (status {error.returncode}): {reason}"]
+    except (OSError, ValueError, KeyError, TypeError, SyntaxError) as error:
+        errors = [
+            f"Unable to check repository contracts: {error}. Verify the source files and generated templates in '{REPO_ROOT}'."
+        ]
     for diagnostic in errors:
         print(diagnostic, file=sys.stderr)
     if not errors:

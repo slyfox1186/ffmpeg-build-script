@@ -200,11 +200,17 @@ def assert_safe_build_root(candidate: Path, repository_root: Path) -> None:
             f"build systems cannot represent it safely: '{resolved}'."
         )
     if str(resolved) in UNSAFE_BUILD_ROOTS or resolved == canonicalize(home):
-        raise BuildError(f"Refusing unsafe build root '{resolved}'.")
+        raise BuildError(
+            f"Refusing unsafe build root '{resolved}'. Choose a dedicated empty subdirectory, outside system folders."
+        )
     if resolved == repository:
-        raise BuildError(f"Refusing to use the repository root as a build root: '{resolved}'.")
+        raise BuildError(
+            f"Refusing to use the repository root as a build root: '{resolved}'. Use a dedicated subdirectory instead."
+        )
     if path_is_within(repository, resolved):
-        raise BuildError(f"Refusing a build root that contains this repository: '{resolved}'.")
+        raise BuildError(
+            f"Refusing a build root that contains this repository: '{resolved}'. Choose an empty subdirectory for the build."
+        )
 
 
 # --------------------------------------------------------------------------

@@ -10,7 +10,7 @@ from pathlib import Path
 from ..registry import PACKAGES, Gate, Kind
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
-from ..runtime.exec import BASE_PATH, Runner
+from ..runtime.exec import BASE_PATH, Runner, probe_detail
 from ..runtime.host import compiler_cpu_target, march
 
 # The project standardizes on the high-level APT interface. Only its expected
@@ -234,7 +234,7 @@ class SystemSetup:
             else:
                 unavailable.append(package_name)
 
-        component_guidance = ""
+        component_guidance = " Check the enabled APT repositories for this release."
         if context.operating_system == "Ubuntu":
             component_guidance = (
                 " Ensure APT's 'universe' component is enabled "
@@ -282,7 +282,9 @@ class SystemSetup:
             os.environ.get("KERNEL_RELEASE_FILE", "/proc/sys/kernel/osrelease")
         )
         if not os_release_file.is_file():
-            raise BuildError(f"'{os_release_file}' is required for operating-system detection.")
+            raise BuildError(
+                f"'{os_release_file}' is required for operating-system detection. Restore the distribution's release metadata and retry."
+            )
         fields = read_os_release_fields(os_release_file)
 
         # os-release(5): VERSION_ID and VERSION_CODENAME are both optional
@@ -294,7 +296,9 @@ class SystemSetup:
         detected_codename = fields.get("VERSION_CODENAME", "")
         ubuntu_codename = fields.get("UBUNTU_CODENAME", "")
         if not detected_id:
-            raise BuildError(f"Unable to identify the operating system from '{os_release_file}'.")
+            raise BuildError(
+                f"Unable to identify the operating system from '{os_release_file}'. Check its ID and VERSION_ID fields."
+            )
 
         context.variable_os = detected_id
         context.os_id = detected_id
@@ -493,7 +497,9 @@ class SystemSetup:
         missing = [tool for tool in tools if self.runner.which(tool) is None]
         if missing:
             listed = ", ".join(f"'{tool}'" for tool in missing)
-            raise BuildError(f"Required command(s) not found: {listed}.")
+            raise BuildError(
+                f"Required command(s) not found: {listed}. Check that the host packages installed successfully and provide executables on the build PATH ({self.context.env['PATH']})."
+            )
 
     def configure_pkgconf_search_paths(self) -> None:
         """Separate the workspace overlay from the host's compiled defaults.
@@ -508,7 +514,7 @@ class SystemSetup:
         system_pkgconf = Path("/usr/bin/pkgconf")
         if not os.access(system_pkgconf, os.X_OK):
             raise BuildError(
-                f"The host 'pkgconf' executable was not installed at '{system_pkgconf}'."
+                f"The host 'pkgconf' executable was not installed at '{system_pkgconf}'. Check the system pkgconf package and execute permissions."
             )
         environment = self.runner.child_environment()
         for name in ("PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"):
@@ -518,7 +524,9 @@ class SystemSetup:
             timeout=30,
         )
         if completed.returncode != 0:
-            raise BuildError("Unable to query the host pkgconf default search path.")
+            raise BuildError(
+                f"Unable to query the host pkgconf default search path ({probe_detail(completed)}). Check '{system_pkgconf} --variable=pc_path pkgconf' before retrying."
+            )
         search_path = completed.stdout.strip()
         valid = (
             search_path
@@ -528,7 +536,9 @@ class SystemSetup:
             and all(ord(character) >= 0x20 for character in search_path)
         )
         if not valid:
-            raise BuildError("The host pkgconf returned an invalid default search path.")
+            raise BuildError(
+                "The host pkgconf returned an invalid default search path. Check that /usr/bin/pkgconf reports a nonempty, colon-separated list of absolute directories."
+            )
         for entry in search_path.split(":"):
             if not entry.startswith("/"):
                 raise BuildError(
@@ -578,11 +588,15 @@ class SystemSetup:
     def set_java_variables(self) -> None:
         javac_path = self.runner.which("javac")
         if javac_path is None:
-            raise BuildError("'javac' was not installed by the host setup.")
+            raise BuildError(
+                "'javac' was not installed by the host setup. Install a JDK with development headers or disable 'ant-git'."
+            )
         resolved = Path(javac_path).resolve()
         java_home = resolved.parent.parent
         if not (java_home / "include").is_dir():
-            raise BuildError(f"Java include directory not found under '{java_home}'.")
+            raise BuildError(
+                f"Java include directory not found under '{java_home}'. Verify that javac points to a full JDK with development headers."
+            )
         self.context.env["JAVA_HOME"] = str(java_home)
         self.context.env["JDK_HOME"] = str(java_home)
         self.context.path_prepend(java_home / "bin")
@@ -600,7 +614,10 @@ class SystemSetup:
             result = self.runner.capture([executable, "--version"], timeout=10)
             lines = result.stdout.strip().splitlines()
             if result.returncode != 0 or not lines:
-                self.logger.warn(f"{label}: unable to read the version from '{executable}'.")
+                reason = probe_detail(result) if result.returncode else "empty output"
+                self.logger.warn(
+                    f"{label}: unable to read the version from '{executable}' ({reason}). Check '{executable} --version' before compiling."
+                )
                 continue
             location = f"'{executable}'"
             compiler = compiler_behind_ccache(executable, command, self.context.env["PATH"])
@@ -627,7 +644,9 @@ class SystemSetup:
         context = self.context
         for tool in ("apt", "dpkg-query"):
             if self.runner.which(tool) is None:
-                raise BuildError(f"Required command(s) not found: '{tool}'.")
+                raise BuildError(
+                    f"Required command(s) not found: '{tool}'. Run on a supported Debian or Ubuntu system with apt and dpkg installed."
+                )
         self.detect_operating_system()
         self.install_apt_packages(self.collect_host_packages())
         self.verify_required_host_tools()

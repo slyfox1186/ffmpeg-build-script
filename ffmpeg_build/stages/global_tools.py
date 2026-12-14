@@ -81,7 +81,9 @@ def install_global_tools(context: BuildContext) -> None:
 
     m4_path = resolve_tool_path(context, "m4", workspace / "bin/m4")
     if m4_path is None:
-        raise BuildError("'m4' is required to configure autoconf and libtool.")
+        raise BuildError(
+            "'m4' is required to configure autoconf and libtool. Enable 'm4' in [packages] or install the host m4 package."
+        )
     if m4_path != str(workspace / "bin/m4"):
         context.logger.info(f"Using system 'm4' fallback: '{m4_path}'.")
 
@@ -280,7 +282,9 @@ def _install_pkg_config(context: BuildContext) -> None:
         context.fetch_version_if_enabled("pkgconf", context.versions.pkgconf)
     )
     if context.package_enabled("pkgconf") and version is None:
-        raise BuildError("Failed to detect a pkgconf or freedesktop pkg-config version.")
+        raise BuildError(
+            "Failed to detect a pkgconf or freedesktop pkg-config version. Check Git access to GitHub and freedesktop.org."
+        )
     if not context.build("pkgconf", version):
         return
     assert version is not None
@@ -355,11 +359,13 @@ def _acquire_pkg_config(
     if fallback_version is None:
         raise BuildError(
             f"Failed to download {PROVIDER_NAMES[provider]} {version}, and no "
-            f"{PROVIDER_NAMES[fallback]} version could be resolved."
+            f"{PROVIDER_NAMES[fallback]} version could be resolved. Check the Git lookup and archive transfer diagnostics for both sources."
         )
     source = _download_pkg_config(context, fallback, fallback_version)
     if source is None:
-        raise BuildError("Failed to download both pkgconf and freedesktop pkg-config.")
+        raise BuildError(
+            "Failed to download both pkgconf and freedesktop pkg-config. Check the transfer errors for both sources and the available space in the build folder."
+        )
     context.replace_package_version("pkgconf", fallback_version)
     return fallback, fallback_version, source
 
@@ -445,7 +451,9 @@ def _install_openssl(context: BuildContext) -> None:
     workspace = context.workspace
     openssl_version = context.fetch_version_if_enabled("openssl", context.versions.openssl)
     if context.package_enabled("openssl") and openssl_version is None:
-        raise BuildError("Failed to detect the latest stable OpenSSL release.")
+        raise BuildError(
+            "Failed to detect the latest stable OpenSSL release. Check upstream access and confirm that the release tags are readable."
+        )
     if context.build("openssl", openssl_version):
         zlib_include_dir = workspace_or_pkgconf_include_dir(
             context, "zlib", "zlib", workspace / "lib/libz.a", workspace / "lib/libz.so"

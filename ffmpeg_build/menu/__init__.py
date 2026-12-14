@@ -81,10 +81,12 @@ def run_menu(
             raise interrupted
         if application.failure is not None:
             raise BuildError(
-                f"Terminal menu failed: {application.failure}"
+                f"Terminal menu failed: {type(application.failure).__name__}: {application.failure}. To build without the menu, pass the saved TOML file with --config."
             ) from application.failure
         if application.return_code:
-            raise BuildError(f"Terminal menu exited with status {application.return_code}.")
+            raise BuildError(
+                f"Terminal menu exited with status {application.return_code}. Retry in an interactive terminal or use --config with your TOML file."
+            )
         result = result or application.session.result
     except (KeyboardInterrupt, EOFError):
         result = application.session.result

@@ -21,7 +21,7 @@ from .cli import (
 from .config import CLEANUP_COMMAND, BuildSettings, Selection, load_config
 from .runtime.build_lock import take_over_build_lock, track_build_workers
 from .runtime.context import BuildContext
-from .runtime.errors import REPOSITORY_URL, BuildError, SignalStop, UsageError
+from .runtime.errors import REPOSITORY_URL, BuildError, SignalStop, UsageError, failure_details
 from .runtime.exec import Runner, base_environment, notify_failure
 from .runtime.host import (
     cgroup_cpu_limit,
@@ -142,51 +142,39 @@ def _combined_size(paths: list[Path]) -> int | None:
     return total
 
 
-def _folder_label(path: Path, repository: Path) -> str:
-    return f"{path.relative_to(repository) if path.is_relative_to(repository) else path}/"
-
-
-def cleanup_summary(repository: Path, build_root: Path | None, old_roots: list[Path]) -> str:
-    """A short table of what a yes to the cleanup prompt deletes, one row per folder.
-
-    Cache folders are not listed: cleanup deletes them before asking.
-    """
-    rows: list[tuple[str, list[Path], str]] = []
-    if build_root is not None:
-        rows.append(
-            (
-                _folder_label(build_root, repository),
-                [build_root],
-                "Sources, compiled libraries, build records and logs",
-            )
-        )
-    rows.extend(
-        (_folder_label(path, repository), [path], "Old build folder from an earlier version")
-        for path in old_roots
-    )
-
-    if not rows:
+def cleanup_summary(build_root: Path | None, old_roots: list[Path]) -> str:
+    """List only the folders still awaiting consent, with their absolute paths."""
+    folders = ([build_root] if build_root is not None else []) + old_roots
+    if not folders:
         return "There are no build folders to delete."
-    sizes = [_combined_size(paths) for _label, paths, _description in rows]
-    shown = ["Unknown size" if size is None else format_size(size) for size in sizes]
-    label_width = max(len(label) for label, _paths, _description in rows)
-    size_width = max(len(text) for text in shown)
-    lines = [
-        f"  {label:<{label_width}}  {text:>{size_width}}  {description}"
-        for (label, _paths, description), text in zip(rows, shown, strict=True)
-    ]
-    known = [size for size in sizes if size is not None]
-    header = (
-        f"Deleting these folders would free about {format_size(sum(known))}."
-        if len(known) == len(sizes)
-        else "Some folder sizes could not be measured. The total space to free is unknown."
+    lines: list[str] = []
+    total = 0
+    measured = True
+    for path in folders:
+        size = tree_size(path)
+        if size is None:
+            measured = False
+        else:
+            total += size
+        label = "Build folder" if path == build_root else "Old build folder"
+        shown = format_size(size) if size is not None else "size unknown"
+        lines.extend([f"{label} ({shown})", f"  {path}"])
+    if not measured:
+        lines.append("Some sizes could not be measured. Total space to free is unknown.")
+    elif len(folders) > 1:
+        lines.append(f"Estimated space to free across all folders: {format_size(total)}.")
+    lines.extend(
+        [
+            "",
+            "Yes   Delete all sources, libraries, records and logs in these folders.",
+            "No    Keep these folders and reuse completed work on the next build."
+            if build_root is not None
+            else "No    Keep these old folders.",
+            "",
+            "Your installed FFmpeg programs will stay in place either way.",
+        ]
     )
-    if any(path.is_relative_to(repository) for _, paths, _ in rows for path in paths):
-        lines.insert(0, f"Relative paths start in '{repository}'.")
-    lines.append("Your installed FFmpeg programs will stay in place.")
-    if build_root is not None:
-        lines.append("Answer no to keep completed work for the next build.")
-    return "\n".join([header, *lines])
+    return "\n".join(lines)
 
 
 def validate_build_settings(
@@ -223,7 +211,10 @@ def validate_build_settings(
             )
         for value in values:
             if parse_integer(value, minimum=0, maximum=MAX_PROCESS_INTEGER) is None:
-                issues.append(f"'CUDA_ARCHITECTURES' entry '{value}' is not a number")
+                issues.append(
+                    f"Invalid CUDA_ARCHITECTURES entry '{value}'. Use space-separated numeric "
+                    "targets such as '86 89', or use CUDA_ARCH_MODE=native for automatic detection."
+                )
     elif mode not in ("native", "all"):
         issues.append(f"'CUDA_ARCH_MODE' must be 'native', 'all', or 'custom'; got '{mode}'")
 
@@ -234,11 +225,15 @@ def validate_build_settings(
         value = os.environ.get(name, "")
         maximum = sys.maxsize if name.endswith("_BYTES") else MAX_PROCESS_INTEGER
         if value and parse_integer(value, maximum=maximum) is None:
-            issues.append(f"'{name}' must be a positive integer; got '{value}'")
+            issues.append(
+                f"'{name}' must be a positive integer up to {maximum}. Received '{value}'."
+            )
     for name in _NON_NEGATIVE_INTEGER_SETTINGS:
         value = os.environ.get(name, "")
         if value and parse_integer(value, minimum=0, maximum=MAX_PROCESS_INTEGER) is None:
-            issues.append(f"'{name}' must be a non-negative integer; got '{value}'")
+            issues.append(
+                f"'{name}' must be a non-negative integer up to {MAX_PROCESS_INTEGER}. Received '{value}'."
+            )
 
     for rule in registry.SETTINGS_REQUIREMENTS:
         if selection.enabled(rule.package) and not selection.enabled(rule.needs):
@@ -307,12 +302,14 @@ class Orchestrator:
         root = self.build_root
         assert_safe_build_root(root, self.repo_root)
         if root.exists() and not root.is_dir():
-            raise BuildError(f"'BUILD_ROOT' exists but is not a directory: '{root}'.")
+            raise BuildError(
+                f"'BUILD_ROOT' exists but is not a directory: '{root}'. Choose a separate empty directory for BUILD_ROOT."
+            )
         if not root.is_dir():
             return
         if not os.access(root, os.R_OK | os.X_OK):
             raise BuildError(
-                f"'BUILD_ROOT' cannot be inspected safely by the current user: '{root}'."
+                f"'BUILD_ROOT' cannot be inspected safely by the current user: '{root}'. Check read and traversal permissions."
             )
         try:
             occupied = any(root.iterdir())
@@ -338,7 +335,7 @@ class Orchestrator:
             return
         raise BuildError(
             f"'BUILD_ROOT' '{root}' already contains data and lacks a valid path-bound "
-            "FFmpeg build-root marker."
+            "FFmpeg build-root marker. Choose an empty directory for BUILD_ROOT to protect the existing files."
         )
 
     def initialize_build_root(self, context: BuildContext | None = None) -> None:
@@ -380,7 +377,9 @@ class Orchestrator:
                 )
             self.ensure_build_context(context, check_only=True)
             if not take_over_build_lock(self._lock, self.logger):
-                raise BuildError(f"Another process is already using build root '{root}'.")
+                raise BuildError(
+                    f"Another process is already using build root '{root}'. Wait for that process to finish before retrying."
+                )
 
         self._lock.assert_current()
         if contended and context is not None:
@@ -396,7 +395,9 @@ class Orchestrator:
             root / BUILD_CONTEXT_NAME,
         ):
             if managed.is_symlink():
-                raise BuildError(f"Refusing symlink at managed build path '{managed}'.")
+                raise BuildError(
+                    f"Refusing symlink at managed build path '{managed}'. Choose an empty BUILD_ROOT without linked files."
+                )
 
         for directory in (packages, workspace):
             if directory.exists() and not directory.is_dir():
@@ -404,13 +405,19 @@ class Orchestrator:
                     f"The build needs a directory at '{directory}'. Move the conflicting file and retry."
                 )
         if log_file.exists() and not log_file.is_file():
-            raise BuildError(f"Build log path is not a regular file: '{log_file}'.")
+            raise BuildError(
+                f"Build log path is not a regular file: '{log_file}'. Move the conflicting entry before retrying."
+            )
         marker = root / BUILD_ROOT_MARKER_NAME
         if marker.exists() and not marker.is_file():
-            raise BuildError("Build-root marker is not a regular file.")
+            raise BuildError(
+                f"Build-root marker is not a regular file: '{marker}'. Choose an empty BUILD_ROOT."
+            )
         for managed in (log_file, marker, root / BUILD_CONTEXT_NAME):
             if managed.exists() and not is_exclusive_regular_file(managed):
-                raise BuildError(f"Refusing multiply-linked managed file '{managed}'.")
+                raise BuildError(
+                    f"Refusing multiply-linked managed file '{managed}'. Choose an empty BUILD_ROOT to avoid modifying shared files."
+                )
 
         write_build_root_marker(root)
         packages.mkdir(parents=True, exist_ok=True)
@@ -480,17 +487,25 @@ class Orchestrator:
     def ensure_build_context(self, context: BuildContext, *, check_only: bool = False) -> None:
         context_file = context.cwd / BUILD_CONTEXT_NAME
         if context_file.is_symlink():
-            raise BuildError(f"Refusing symlink build-context file '{context_file}'.")
+            raise BuildError(
+                f"Refusing symlink build-context file '{context_file}'. Use the original workspace or choose a new BUILD_ROOT."
+            )
         if context_file.exists():
             if not context_file.is_file():
-                raise BuildError(f"Build-context path is not a regular file: '{context_file}'.")
+                raise BuildError(
+                    f"Build-context path is not a regular file: '{context_file}'. Check the original settings record or choose a new BUILD_ROOT."
+                )
             if not is_exclusive_regular_file(context_file):
-                raise BuildError(f"Refusing multiply-linked build-context file '{context_file}'.")
+                raise BuildError(
+                    f"Refusing multiply-linked build-context file '{context_file}'. Choose an empty BUILD_ROOT to avoid modifying shared files."
+                )
 
         current = self.current_build_context(context)
         if not context_file.is_file():
             if check_only:
-                raise BuildError(f"The running build has no settings record at '{context_file}'.")
+                raise BuildError(
+                    f"The running build has no settings record at '{context_file}'. Wait for initialization to finish before retrying."
+                )
             try:
                 has_build_state = any(context.workspace.iterdir()) or any(
                     entry.name.endswith((".done", ".pin"))
@@ -622,18 +637,27 @@ class Orchestrator:
                 unknown_subtree = True
                 return
             path = Path(error.filename)
+            self.logger.warn(
+                f"Skipped cache cleanup under '{path}' ({error}). Check read and traversal permissions."
+            )
             protected.add(path)
             protected.update(path.parents)
 
         try:
             device = repository.stat().st_dev
-        except OSError:
+        except OSError as error:
+            self.logger.warn(
+                f"Could not inspect '{repository}' ({error}). Kept all caches. Check access to the checkout."
+            )
             return []
         for directory, subdirectories, files in os.walk(repository, onerror=keep_unreadable):
             path = Path(directory)
             try:
                 same_device = path.stat().st_dev == device
-            except OSError:
+            except OSError as error:
+                self.logger.warn(
+                    f"Could not check the filesystem for '{path}' ({error}). Leaving that directory untouched."
+                )
                 same_device = False
             if (
                 not same_device
@@ -750,7 +774,9 @@ class Orchestrator:
         lock = self._lock if self._lock is not None and self._lock.held else DirectoryLock(resolved)
         owns_lock = lock is not self._lock
         if not lock.acquire():
-            raise BuildError(f"Another process is already using build root '{resolved}'.")
+            raise BuildError(
+                f"Another process is already using build root '{resolved}'. Wait for it to finish before running cleanup."
+            )
         try:
             lock.assert_current()
             # Verify ownership while holding the directory lock.
@@ -767,7 +793,7 @@ class Orchestrator:
                 )
             else:
                 raise BuildError(
-                    f"Refusing to clean a build root without a valid path-bound marker: '{resolved}'"
+                    f"Refusing to clean a build root without a valid path-bound marker: '{resolved}'. Check that BUILD_ROOT points to the original build folder. Its contents were kept."
                 )
 
             if not sys.stdin.isatty():
@@ -776,7 +802,8 @@ class Orchestrator:
                 )
                 return
             old_roots = self._old_roots()
-            self.logger.info(cleanup_summary(repository, resolved, old_roots))
+            self.logger.banner("Review cleanup")
+            self.logger.info(cleanup_summary(resolved, old_roots))
             if not self._confirm_deletion():
                 return
             try:
@@ -785,7 +812,9 @@ class Orchestrator:
                 # it, so the next --build or --cleanup still recognizes it.
                 remove_tree_one_filesystem(resolved, last_entry=BUILD_ROOT_MARKER_NAME)
             except OSError as error:
-                raise BuildError(f"Failed to remove build root '{resolved}'.") from error
+                raise BuildError(
+                    f"Failed to remove build root '{resolved}'. Some files may already be gone. Correct the filesystem error before retrying cleanup."
+                ) from error
             lock.release()
             self.logger.log_file = None
             self.runner.log_file = None
@@ -806,7 +835,8 @@ class Orchestrator:
                 f"Run '{CLEANUP_COMMAND}' in a terminal to review them."
             )
             return
-        self.logger.info(cleanup_summary(canonicalize(self.repo_root), None, leftovers))
+        self.logger.banner("Review cleanup")
+        self.logger.info(cleanup_summary(None, leftovers))
         if self._confirm_deletion():
             self._remove_old_roots(leftovers)
 
@@ -875,7 +905,7 @@ class Orchestrator:
         self.runner.require_sudo()
         # After the context check, so a failing run's log survives the abort.
         context.log_file.write_text("", encoding="utf-8")
-        self.logger.attach_log(context.log_file)
+        self.logger.attach_log(context.log_file, workspace=context.workspace)
         self.runner.log_file = context.log_file
 
         self.report_dotenv(context)
@@ -967,7 +997,9 @@ class Orchestrator:
         lock = DirectoryLock(lock_dir)
         timeout = integer_setting("HOST_MUTATION_LOCK_TIMEOUT")
         if not lock.acquire(timeout=timeout):
-            raise BuildError("Timed out waiting for the host-mutation lock; no host changes made.")
+            raise BuildError(
+                f"Timed out waiting for the host-mutation lock after {timeout} seconds at '{lock_dir}'. Wait for other installers to finish or increase HOST_MUTATION_LOCK_TIMEOUT."
+            )
         return lock
 
     # -- entry point -----------------------------------------------------
@@ -1032,7 +1064,9 @@ class Orchestrator:
             )
         memory = context.host_memory
         if memory is None:
-            self.logger.warn("Memory: unable to read '/proc/meminfo'.")
+            self.logger.warn(
+                "Cannot determine available memory from '/proc/meminfo'. Use --jobs to limit parallel builds if memory is tight."
+            )
         else:
             limit = (
                 f", cgroup limit {format_gib(memory.cgroup_limit)}"
@@ -1158,11 +1192,13 @@ class Orchestrator:
 
     def teardown(self) -> None:
         self.runner.stop_sudo_keepalive()
-        if self.context is not None:
-            self.context.remove_registered_temporary_paths()
-        if self._lock is not None:
-            self._lock.release()
-            self._lock = None
+        try:
+            if self.context is not None:
+                self.context.remove_registered_temporary_paths()
+        finally:
+            if self._lock is not None:
+                self._lock.release()
+                self._lock = None
 
 
 def _install_signal_handlers() -> None:
@@ -1189,7 +1225,13 @@ def main(argv: list[str], *, startup: tuple[dict[str, str], list[str]] | None = 
         return 1
     for name, value in dotenv_values.items():
         os.environ.setdefault(name, value)
-    orchestrator = Orchestrator(repo_root, argv)
+    try:
+        orchestrator = Orchestrator(repo_root, argv)
+    except OSError as error:
+        Logger().error(
+            f"Cannot open the current working directory ({error}). Switch to an accessible directory and retry."
+        )
+        return 1
     if build_requested(argv):
         orchestrator.logger.start_build(already_shown=startup is not None)
     orchestrator.dotenv_values = dotenv_values
@@ -1203,18 +1245,22 @@ def main(argv: list[str], *, startup: tuple[dict[str, str], list[str]] | None = 
             f"Received '{stop.name}'; stopping after preserving build files in "
             f"'{orchestrator.build_root}'."
         )
+        for note in getattr(stop, "__notes__", ()):
+            orchestrator.logger.warn(note)
         return stop.exit_code
     except UsageError as error:
         orchestrator.logger.error(str(error))
         return 1
-    except (BuildError, OSError) as error:
+    except (BuildError, OSError, ValueError, ImportError) as error:
         _report_failure(orchestrator, error)
+        if isinstance(error, (ValueError, ImportError)) and orchestrator.logger.debug_enabled:
+            raise
         return 1
     finally:
         orchestrator.teardown()
 
 
-def _report_failure(orchestrator: Orchestrator, error: BuildError | OSError) -> None:
+def _report_failure(orchestrator: Orchestrator, error: Exception) -> None:
     """Report a fatal failure as one record.
 
     The location and the bug-report pointer belong under the message rather
@@ -1225,8 +1271,13 @@ def _report_failure(orchestrator: Orchestrator, error: BuildError | OSError) -> 
 
     context = orchestrator.context
     in_progress = context.package_in_progress if context is not None else ""
-    detail = [str(error)]
-    detail.extend(getattr(error, "__notes__", ()))
+    detail = failure_details(error)
+    if isinstance(error, (ValueError, ImportError)):
+        detail[0] = f"Unexpected {type(error).__name__}: {detail[0]}"
+        if not orchestrator.logger.debug_enabled:
+            detail.append(
+                "Retry with FFMPEG_BUILD_DEBUG=ON to include the Python traceback in the terminal."
+            )
     traceback = error.__traceback__
     frames = []
     while traceback is not None:
@@ -1241,22 +1292,29 @@ def _report_failure(orchestrator: Orchestrator, error: BuildError | OSError) -> 
             detail.append(f"Raised from: {caller_name}:{caller.tb_lineno} (check at {origin})")
         else:
             detail.append(f"Raised from: {origin}")
-    if context is not None and context.log_file.is_file():
-        detail.append(f"Build log: {context.log_file}")
-    detail.append(f"Report a bug: {ISSUE_TRACKER_URL}")
+    logger = orchestrator.logger
+    if logger.log_file is not None and not logger.log_incomplete and logger.log_file.is_file():
+        detail.append(f"Build log: {logger.log_file}")
+    elif context is not None and logger.log_file is None:
+        detail.append(
+            "No log was started for this run. Any existing build log is from an earlier run."
+        )
+    detail.append(
+        f"If the problem persists, include the error and relevant log lines. Report a bug: {ISSUE_TRACKER_URL}"
+    )
 
     print(file=sys.stderr)
     if context is not None and in_progress:
-        orchestrator.logger.package_failed(in_progress, context.package_version, detail[0])
-        for line in detail[1:]:
-            orchestrator.logger.hint(line)
+        logger.package_failed(in_progress, context.package_version, detail[0], detail[1:])
     else:
         orchestrator.logger.error("\n".join(detail))
-    if context is not None:
+    if context is not None and (
+        context.packages_built or context.packages_already_built or in_progress
+    ):
         orchestrator.logger.summary(
-            built=context.packages_built,
+            built=max(0, context.packages_built - int(bool(in_progress))),
             reused=context.packages_already_built,
-            failed=1 if in_progress else 0,
+            failed=int(bool(in_progress)),
             elapsed=format_duration(orchestrator.logger.elapsed_seconds),
         )
     print(file=sys.stderr)

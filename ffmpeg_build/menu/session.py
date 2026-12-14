@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import BuildSettings, load_config, render_config
-from ..runtime.errors import BuildError, UsageError
+from ..runtime.errors import BuildError, UsageError, failure_details
 from ..runtime.logging import Logger
 from ..runtime.state import publish_atomically
 from .model import LaunchSettings, MenuModel
@@ -109,12 +109,18 @@ class MenuSession:
         try:
             target = Path(path).expanduser().absolute()
             if target.is_symlink():
-                raise BuildError("Refusing to replace a symlinked configuration file.")
+                raise BuildError(
+                    f"Refusing to replace a symlinked configuration file at '{target}'. "
+                    "Choose a filename that is not a symbolic link."
+                )
             publish_atomically(
                 target, render_config(self.model.settings, self.model.states), mode=0o644
             )
         except (OSError, BuildError, ValueError, RuntimeError) as error:
-            self.message, self.failed = f"Save failed: {error}", True
+            self.failed = True
+            self.message = "Save failed: " + " ".join(failure_details(error))
+            if isinstance(error, OSError) or isinstance(error.__cause__, OSError):
+                self.message = self.message.rstrip(".") + ". Choose a file in a writable directory."
             return False
         self.result.saved_path = self.default_path = target
         self.message, self.failed = f"Saved '{target}'.", False
@@ -128,7 +134,10 @@ class MenuSession:
             loaded = load_config(source, messages)
             loaded.settings.validate()
         except (OSError, UsageError, ValueError, RuntimeError) as error:
-            self.message, self.failed = f"Import failed: {error}", True
+            self.message, self.failed = (
+                f"Import failed: {str(error).rstrip('.')}. Your settings are unchanged.",
+                True,
+            )
             return False
         imported: Snapshot = (
             loaded.selection.states(),

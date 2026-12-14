@@ -108,8 +108,14 @@ class LoadedConfig:
 
 def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
     """Parse a selection file, rejecting anything outside the accepted subset."""
+    if config_file.is_dir():
+        raise UsageError(
+            f"'{config_file}' is a directory. Pass the path to a TOML file with --config."
+        )
     if not config_file.is_file():
-        raise UsageError(f"Config file not found: '{config_file}'.")
+        raise UsageError(
+            f"Config file not found: '{config_file}'. Check the path passed to --config or copy example.toml to a new configuration file."
+        )
     try:
         text = config_file.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError) as error:
@@ -142,12 +148,16 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
 
         assignment = _ASSIGNMENT.match(line)
         if assignment is None:
-            raise UsageError(f"Unsupported config syntax at {location}: '{raw_line}'.")
+            raise UsageError(
+                f"Unsupported config syntax at {location}. Use the table and key formats shown in example.toml."
+            )
         key, value_text = assignment.group(1), assignment.group(2)
         if current_table == "build" and key in ("compiler", "cpu_target"):
             entry_id = f"build.{key}"
             if entry_id in seen_entries:
-                raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
+                raise UsageError(
+                    f"Duplicate config key '{entry_id}' at {location}. Keep one entry per setting, including aliases."
+                )
             seen_entries.add(entry_id)
             match = _QUOTED.fullmatch(value_text)
             choice = (match.group(1) or match.group(2)) if match else None
@@ -165,31 +175,41 @@ def load_config(config_file: Path, logger: Logger) -> LoadedConfig:
                 settings.cpu_target = choice
             continue
         if value_text not in ("true", "false"):
-            raise UsageError(f"Unsupported config syntax at {location}: '{raw_line}'.")
+            raise UsageError(
+                f"Unsupported config syntax at {location}. Use the table and key formats shown in example.toml."
+            )
         value = value_text == "true"
 
         if current_table == "build":
             entry_id = f"build.{key}"
             if entry_id in seen_entries:
-                raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
+                raise UsageError(
+                    f"Duplicate config key '{entry_id}' at {location}. Keep one entry per setting, including aliases."
+                )
             seen_entries.add(entry_id)
             if key == "latest":
                 settings.latest = value
             elif key == "enable_gpl_and_non_free":
                 settings.enable_gpl_and_non_free = value
             else:
-                raise UsageError(f"Unsupported '[build]' key '{key}' at {location}.")
+                raise UsageError(
+                    f"Unsupported '[build]' key '{key}' at {location}. Check the [build] settings in example.toml."
+                )
         elif current_table == "packages":
             canonical = registry.canonical_key(key)
             entry_id = f"packages.{canonical}"
             if entry_id in seen_entries:
-                raise UsageError(f"Duplicate config key '{entry_id}' at {location}.")
+                raise UsageError(
+                    f"Duplicate config key '{entry_id}' at {location}. Keep one entry per setting, including aliases."
+                )
             seen_entries.add(entry_id)
             if canonical in registry.RETIRED_PACKAGES:
                 logger.warn(f"Ignoring retired package '{canonical}' at {location}.")
                 continue
             if canonical not in registry.PACKAGES:
-                raise UsageError(f"Unsupported '[packages]' key '{key}' at {location}.")
+                raise UsageError(
+                    f"Unsupported '[packages]' key '{key}' at {location}. Check the package names in example.toml."
+                )
             if canonical != key:
                 logger.warn(
                     f"Config key 'packages.{key}' is deprecated; use 'packages.{canonical}'."

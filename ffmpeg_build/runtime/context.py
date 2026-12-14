@@ -175,13 +175,19 @@ class BuildContext:
         the workspace are removed.
         """
         for entry in self._temporary_paths:
-            if not entry.exists() and not entry.is_symlink():
-                continue
-            if path_is_within(entry, self.packages) or path_is_within(entry, self.workspace):
-                try:
+            try:
+                if not entry.exists() and not entry.is_symlink():
+                    continue
+                if path_is_within(entry, self.packages) or path_is_within(entry, self.workspace):
                     safe_remove_tree(entry, entry.parent)
-                except (BuildError, OSError):
-                    pass
+                else:
+                    self.logger.warn(
+                        f"Kept '{entry}' because it points outside the workspace and package cache. Check its destination before removing it."
+                    )
+            except (BuildError, OSError) as error:
+                self.logger.warn(
+                    f"Could not remove temporary path '{entry}': {error}. Check its ownership and permissions before retrying cleanup."
+                )
         self._temporary_paths = []
 
     # -- selection -------------------------------------------------------
@@ -514,11 +520,15 @@ class BuildContext:
             tags = self.resolver.remote_tag_names(repository_url)
             version = self.resolver.select_prefixed_version(tags or [], prefix)
             if version is None:
-                raise BuildError(f"Unable to resolve a stable release tag for '{key}'.")
+                raise BuildError(
+                    f"Unable to resolve a stable release tag for '{key}'. Check access to '{repository_url}' and its release tags (prefix {prefix!r})."
+                )
             reference = prefix + version
             resolved = self.resolver.remote_head_commit(repository_url, f"refs/tags/{reference}")
             if resolved is None:
-                raise BuildError(f"Unable to resolve the stable release commit for '{key}'.")
+                raise BuildError(
+                    f"Unable to resolve the stable release commit for '{key}'. Check that '{reference}' still exists at '{repository_url}'."
+                )
             revision = resolved
             self.logger.info(f"{key}: selected stable release {reference} ({revision[:12]}).")
             if prior and not self.latest:
@@ -555,7 +565,9 @@ class BuildContext:
             repository_url, key, mode, reference=reference, expected_commit=revision
         )
         if commit is None:
-            raise BuildError(f"Unable to obtain '{key}' at commit '{revision}'.")
+            raise BuildError(
+                f"Unable to obtain '{key}' at commit '{revision}'. Check access to '{repository_url}' and whether it still provides that commit."
+            )
         return commit
 
     def build(self, key: str, version: str | None) -> bool:
@@ -584,7 +596,7 @@ class BuildContext:
         if version is None:
             raise BuildError(
                 f"Unable to resolve an upstream version for enabled package '{key}'. "
-                "Check the lookup warnings above and retry."
+                "Check access to the upstream release list and verify that it contains a stable version."
             )
         if not is_valid_version(version):
             raise BuildError(f"build() called for \"{key}\" with an invalid version '{version}'.")
@@ -663,8 +675,23 @@ class BuildContext:
         if version is None or not is_valid_version(version):
             raise BuildError(f"build_done() received an invalid version for '{key}'.")
         if not self.package_artifacts_ready(key):
+            modules = artifacts.PKGCONF_MODULES.get(key, ())
+            check = {
+                "pkgconf": "Verify that bin/pkg-config reports the host's default search path.",
+                "meson": "Check that the workspace Meson launcher can run with the current Python.",
+                "ffmpeg": "Check that /usr/local/bin/ffmpeg and ffprobe are executable.",
+                "liblame": "Check that the compiler can link the static libmp3lame archive.",
+                "x265": "Check the 8, 10 and 12-bit symbols in lib/libx265.a and the matching headers.",
+                "libass": "Check that libass.a defines ass_add_bitmaps_avx2.",
+                "openssl": f"Verify that libcrypto.a uses the system CA directory '{artifacts.OPENSSL_DIRECTORY}'.",
+                "svt-av1": "Check that the static SvtAv1Enc library links with the installed headers.",
+            }.get(key, "")
+            if modules:
+                check = f"Check that pkg-config resolves {', '.join(modules)} inside '{self.workspace}'. {check}".strip()
+            if not check:
+                check = f"Check the install output for files missing from '{self.workspace}' or lacking execute permission."
             raise BuildError(
-                f"Refusing to mark '{key}' complete because its required artifacts are missing."
+                f"Refusing to mark '{key}' complete because its required artifacts are missing or failed validation. {check}"
             )
         self.packages.mkdir(parents=True, exist_ok=True)
         write_marker_version(self.marker_path(key), version)

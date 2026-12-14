@@ -109,7 +109,7 @@ def _open_process(pid: int, owner: int) -> _Process:
         os.close(fd)
         if pid == owner:
             raise BuildError(
-                f"The competing build (PID {owner}) belongs to another user; it is never stopped."
+                f"The competing build (PID {owner}) belongs to another user and was left running. Wait for it to finish or choose a different BUILD_ROOT."
             )
         # sudo and what it runs (APT, the font and ImageMagick installs) belong
         # to root. Killing them could leave dpkg or /usr/local half-written.
@@ -126,7 +126,9 @@ def _check_ancestors(owner: int) -> None:
     pid = os.getppid()
     while pid > 1:
         if pid == owner:
-            raise BuildError(f"Refusing to stop an ancestor of this build (PID {owner}).")
+            raise BuildError(
+                f"Refusing to stop an ancestor of this build (PID {owner}). Run the builder separately after the parent exits."
+            )
         try:
             status = Path(f"/proc/{pid}/stat").read_bytes()
             pid = int(status.rsplit(b")", 1)[1].split()[1])
@@ -192,7 +194,9 @@ def take_over_build_lock(lock: DirectoryLock, logger: Logger, *, timeout: float 
         index = 0
         while index < len(processes):
             if time.monotonic() >= deadline:
-                raise BuildError("Timed out stopping competing build processes.")
+                raise BuildError(
+                    f"Timed out stopping competing build processes for PID {owner} in '{lock.directory}'. Wait for the other build to finish before retrying."
+                )
             process = processes[index]
             index += 1
             if process.pid == os.getpid():
@@ -228,7 +232,7 @@ def take_over_build_lock(lock: DirectoryLock, logger: Logger, *, timeout: float 
         ):
             if time.monotonic() >= deadline:
                 raise BuildError(
-                    "Competing build processes have not exited; refusing to overlap builds."
+                    "Competing build processes have not exited; refusing to overlap builds. Wait for the previous workers to exit before retrying."
                 )
             time.sleep(0.05)
         if not lock.acquire(timeout=timeout):

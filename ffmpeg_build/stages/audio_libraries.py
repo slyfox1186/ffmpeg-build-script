@@ -84,7 +84,9 @@ def install_audio_libraries(context: BuildContext) -> None:
     # SDL2 specifically: upstream's main branch is SDL3.
     sdl2_version = context.fetch_version_if_enabled("sdl2", context.versions.sdl2)
     if context.package_enabled("sdl2") and sdl2_version is None:
-        raise BuildError("Failed to detect SDL2 version.")
+        raise BuildError(
+            "Failed to detect SDL2 version. Check that the libsdl.org release list is reachable and contains SDL2 source archives."
+        )
     if context.build("sdl2", sdl2_version):
         assert sdl2_version is not None
         source = context.download(sdl2_download_url(sdl2_version), f"SDL2-{sdl2_version}.tar.gz")

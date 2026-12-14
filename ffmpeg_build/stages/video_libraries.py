@@ -418,7 +418,9 @@ def _install_gpl_video(context: BuildContext) -> None:
 
     x265_release = _x265_release(context)
     if context.package_enabled("x265") and x265_release is None:
-        raise BuildError("Failed to detect the latest stable 'x265' release.")
+        raise BuildError(
+            "Failed to detect the latest stable 'x265' release. Check access to the release tags on Bitbucket and GitHub."
+        )
     if context.build("x265", x265_release):
         assert x265_release is not None
         _build_x265(context, x265_release)
@@ -432,7 +434,9 @@ def _install_gpl_video(context: BuildContext) -> None:
             "nv-codec-headers", context.versions.nv_codec_headers
         )
         if nv_version is None:
-            raise BuildError("Failed to detect 'nv-codec-headers' version.")
+            raise BuildError(
+                "Failed to detect 'nv-codec-headers' version. Check GitHub access to FFmpeg/nv-codec-headers and its release tags."
+            )
         if context.build("nv-codec-headers", nv_version):
             source = context.download(
                 f"https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n{nv_version}.tar.gz",
@@ -633,7 +637,9 @@ def _download_x265(context: BuildContext, release: str) -> tuple[Path, str | Non
             return cached, archived_commit if is_full_commit(archived_commit) else None
     commit = resolver.remote_head_commit(X265_BITBUCKET_GIT, f"refs/tags/{release}")
     if commit is None:
-        context.logger.info(f"x265: Bitbucket has no {release} tag; downloading from GitHub.")
+        context.logger.info(
+            f"x265: Could not resolve the {release} tag on Bitbucket. Downloading from GitHub."
+        )
     else:
         with context.downloader.quick_mirror():
             source = context.downloader.try_download(

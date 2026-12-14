@@ -13,7 +13,7 @@ import re
 from collections.abc import Sequence
 
 from .errors import BuildError
-from .exec import Runner
+from .exec import Runner, transfer_failure
 from .logging import Logger
 from .settings import DEFAULTS, integer_setting
 from .versioncmp import version_sort
@@ -88,14 +88,17 @@ class VersionResolver:
         )
         if completed.returncode != 0:
             self.logger.warn(
-                f"Could not read '{url}' (curl exit {completed.returncode}). "
-                f"{completed.stderr.strip() or 'curl returned no error details.'}"
+                f"Could not read '{url}'. {transfer_failure(completed.returncode)} "
+                f"{completed.stderr.strip()}"
             )
             return None
         return completed.stdout
 
     def remote_tag_names(self, repository_url: str) -> list[str] | None:
         if not repository_url.startswith("https://"):
+            self.logger.warn(
+                "Cannot query Git tags over this protocol. Use an HTTPS repository URL."
+            )
             return None
         completed = self.runner.capture(
             [
@@ -267,7 +270,7 @@ class VersionResolver:
                 return ordered[0]
         raise BuildError(
             f"Failed to detect latest version from '{index_url}' "
-            f"(tried: '{' '.join(ordered_candidates)}')."
+            f"(tried: '{' '.join(ordered_candidates)}'). Check that a mirror lists matching release archives."
         )
 
     # -- index scrapers --------------------------------------------------
@@ -285,4 +288,9 @@ class VersionResolver:
             return None
         matches = re.findall(pattern, listing)
         ordered = version_sort(list(matches), reverse=True, unique=True)
-        return ordered[0] if ordered else None
+        if not ordered:
+            self.logger.warn(
+                f"No matching release was listed at '{url}'. Check whether the published filenames or index format changed."
+            )
+            return None
+        return ordered[0]

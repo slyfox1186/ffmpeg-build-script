@@ -411,7 +411,7 @@ def _install_fonts(context: BuildContext) -> None:
     if context.package_enabled("freetype") and freetype_version is None:
         raise BuildError(
             "Failed to detect FreeType version from the official FreeType release archive or "
-            "FreeDesktop GitLab."
+            "FreeDesktop GitLab. Check access to both release sources and retry."
         )
     if context.build("freetype", freetype_version):
         assert freetype_version is not None
@@ -446,7 +446,9 @@ def _install_fonts(context: BuildContext) -> None:
 
     fontconfig_version = context.fetch_version_if_enabled("fontconfig", context.versions.fontconfig)
     if context.package_enabled("fontconfig") and fontconfig_version is None:
-        raise BuildError("Failed to detect the Fontconfig version from FreeDesktop GitLab.")
+        raise BuildError(
+            "Failed to detect the Fontconfig version from FreeDesktop GitLab. Check Git access to the upstream release tags."
+        )
     if context.build("fontconfig", fontconfig_version):
         assert fontconfig_version is not None
         source = context.downloader.download_with_fallback(

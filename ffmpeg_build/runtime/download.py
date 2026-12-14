@@ -29,7 +29,7 @@ from pathlib import Path
 from . import shellquote
 from .download_progress import terminal_progress
 from .errors import BuildError
-from .exec import Runner
+from .exec import Runner, transfer_failure
 from .logging import Logger
 from .paths import (
     canonicalize,
@@ -127,10 +127,7 @@ def write_archive_checksum(archive: Path, checksum_file: Path | None = None) -> 
     checksum = file_sha256(archive)
     if checksum is None:
         return False
-    try:
-        publish_atomically(record, f"{checksum}\n")
-    except (OSError, BuildError):
-        return False
+    publish_atomically(record, f"{checksum}\n")
     return True
 
 
@@ -411,9 +408,12 @@ class Downloader:
         ]
         self.logger.get(url, filename, progress=terminal_progress())
         # The record above names the URL; the transport flags only matter in --debug.
-        if self.runner.run_logged(arguments, quiet=True, download=filename) != 0:
+        status = self.runner.run_logged(arguments, quiet=True, download=filename)
+        if status != 0:
+            self.logger.warn(
+                f"Failed to download '{filename}' from '{url}'. {transfer_failure(status)}"
+            )
             self._discard_partial(temporary)
-            self.logger.warn(f"Failed to download '{filename}' from '{url}'.")
             return False
 
         try:
@@ -445,15 +445,19 @@ class Downloader:
             return False
         self._unregister(temporary)
 
-        if not write_archive_checksum(target, checksum_file):
-            target.unlink(missing_ok=True)
-            checksum_file.unlink(missing_ok=True)
-            self.logger.warn(
-                f"Removed '{filename}' because its SHA-256 checksum could not be saved "
-                f"in '{checksum_file}'."
-            )
-            return False
-        return True
+        try:
+            if write_archive_checksum(target, checksum_file):
+                return True
+            reason = "the archive is missing or is not a regular file with a single link"
+        except (BuildError, OSError) as error:
+            reason = str(error)
+        self.logger.warn(
+            f"Cannot cache '{filename}' because its SHA-256 checksum could not be saved "
+            f"in '{checksum_file}' ({reason}). Check free space and permissions in '{self.packages}'."
+        )
+        target.unlink(missing_ok=True)
+        checksum_file.unlink(missing_ok=True)
+        return False
 
     def extract_transactionally(self, archive: Path, target_directory: Path) -> ExtractionResult:
         """Extract into a temporary tree and publish it with one rename."""
@@ -530,7 +534,9 @@ class Downloader:
             return None
         result = self.extract_transactionally(archive, directory)
         if result is ExtractionResult.LOCAL_FAILURE:
-            raise BuildError(f"Unable to extract verified local archive '{archive}'.")
+            raise BuildError(
+                f"Unable to extract verified local archive '{archive}'. Check free space and write permissions in '{self.packages}'. The archive was kept."
+            )
         if result is ExtractionResult.INVALID_ARCHIVE:
             return None
         self.logger.info(f"Using verified cached archive '{filename}'.")
@@ -588,7 +594,9 @@ class Downloader:
     def download(self, url: str, filename: str | None = None) -> Path:
         source = self.try_download(url, filename)
         if source is None:
-            raise BuildError(f"Failed to download and extract '{url}'.")
+            raise BuildError(
+                f"Failed to download and extract '{url}'. Check the transfer or archive warning above and verify that '{self.packages}' is writable and has enough free space."
+            )
         return source
 
     def download_with_fallback(self, primary_url: str, fallback_url: str) -> Path:

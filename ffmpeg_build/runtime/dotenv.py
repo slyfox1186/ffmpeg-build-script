@@ -59,7 +59,9 @@ def load_dotenv(
     except FileNotFoundError:
         return []
     except (OSError, UnicodeDecodeError) as error:
-        raise UsageError(f"Unable to read the settings file '{path}': {error}") from error
+        raise UsageError(
+            f"Unable to read the settings file '{path}': {error}. Check that it is a readable UTF-8 file."
+        ) from error
     declared = {setting.name for setting in settings}
     values: dict[str, str] = {}
     warnings: list[str] = []

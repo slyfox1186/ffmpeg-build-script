@@ -151,25 +151,40 @@ def create_conda_environment(root: str) -> bool:
     from ffmpeg_build.usage import MENU_PACKAGES
 
     print("Creating the '%s' conda environment..." % CONDA_ENVIRONMENT)
-    created = subprocess.run(conda_create_command(root), check=False, cwd="/")
+    command = conda_create_command(root)
+    try:
+        created = subprocess.run(command, check=False, cwd="/")
+    except OSError as error:
+        sys.stderr.write(
+            f"Cannot start Conda at '{command[0]}': {error}. Check the executable and permissions.\n"
+        )
+        return False
     python = environment_python(root)
     if created.returncode != 0:
-        sys.stderr.write("Could not create the '%s' conda environment.\n" % CONDA_ENVIRONMENT)
+        sys.stderr.write(
+            f"Could not create the '{CONDA_ENVIRONMENT}' conda environment (status {created.returncode}). "
+            f"Check the Conda output, access to {CONDA_CHANNEL} and write access under '{root}/envs'.\n"
+        )
         return False
     if not os.access(python, os.X_OK):
         sys.stderr.write(
-            "The '%s' conda environment was created without a usable interpreter.\n"
-            % CONDA_ENVIRONMENT
+            f"The '{CONDA_ENVIRONMENT}' conda environment was created without a usable interpreter. "
+            f"Check that '{python}' exists and is executable.\n"
         )
         return False
     # `-m` imports from the working directory first.
-    installed = subprocess.run(
-        [python, "-m", "pip", "install"] + list(MENU_PACKAGES), check=False, cwd="/"
-    )
-    if installed.returncode != 0:
-        # A failed UI install does not invalidate the standard-library
-        # builder. Menu entry reports the missing dependency with a remedy.
-        sys.stderr.write("Menu packages could not be installed; CLI builds remain available.\n")
+    install = [python, "-m", "pip", "install", *MENU_PACKAGES]
+    try:
+        installed = subprocess.run(install, check=False, cwd="/")
+    except OSError as error:
+        reason = str(error)
+    else:
+        reason = f"pip status {installed.returncode}" if installed.returncode else ""
+    if reason:
+        sys.stderr.write(
+            f"Menu packages could not be installed ({reason}). CLI builds remain available.\n"
+            f"To retry the menu installation, run {shlex.join(install)}\n"
+        )
     return True
 
 
@@ -187,7 +202,8 @@ def existing_conda_interpreter(roots: list[str]) -> str | None:
         version = interpreter_version(python)
         if version is None:
             sys.stderr.write(
-                "Could not determine the Python version of %s; skipping it.\n" % python
+                "Could not determine the Python version of %s; skipping it. Check that it runs and reports a version within five seconds.\n"
+                % python
             )
             continue
         if not is_compatible(version):
@@ -400,7 +416,13 @@ def main(argv: list[str]) -> int:
         if interpreter is None:
             return 1
         if os.path.realpath(interpreter) != os.path.realpath(sys.executable):
-            reexec(interpreter, argv)
+            try:
+                reexec(interpreter, argv)
+            except OSError as error:
+                sys.stderr.write(
+                    f"Cannot launch Python at '{interpreter}': {error}. Check that the interpreter still exists and is executable.\n"
+                )
+                return 1
     # The guard only spans the re-exec; build subprocesses must not inherit it.
     os.environ.pop(RESOLVED_GUARD, None)
 
@@ -411,10 +433,20 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    from ffmpeg_build.main import main as run_build
+    try:
+        from ffmpeg_build.main import main as run_build
+    except ImportError as error:
+        sys.stderr.write(
+            f"Cannot load the builder: {error}. Check the project files and selected Python installation.\n"
+        )
+        return 1
 
     return run_build(argv, startup=startup)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.stderr.write("\nInterrupted. Check any partially completed setup before retrying.\n")
+        sys.exit(130)

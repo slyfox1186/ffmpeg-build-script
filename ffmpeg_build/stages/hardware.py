@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
+from ..runtime.exec import probe_detail, transfer_failure
 from ..runtime.paths import safe_remove_tree
 from ..runtime.settings import setting_value
 from ..runtime.versioncmp import version_compare, version_sort
@@ -160,6 +161,10 @@ class HardwareDetection:
             return ""
         completed = self.runner.capture(["lspci", "-nn"])
         if completed.returncode != 0:
+            self.logger.warn(
+                f"Cannot list PCI graphics devices ({probe_detail(completed)}). "
+                "GPU detection may be incomplete. Check that 'lspci -nn' can read PCI devices."
+            )
             return ""
         pattern = re.compile(
             r"vga compatible controller|3d controller|display controller", re.IGNORECASE
@@ -176,14 +181,27 @@ class HardwareDetection:
             context.path_prepend(WSL_LIBRARY_DIRECTORY)
 
         context.nvidia_gpu_present = False
-        if nvidia_smi is not None and self.runner.probe(
-            [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"]
-        ):
+        names = (
+            self.runner.capture([nvidia_smi, "--query-gpu=name", "--format=csv,noheader"])
+            if nvidia_smi is not None
+            else None
+        )
+        if names is not None and names.returncode:
+            self.logger.warn(
+                f"Cannot query NVIDIA devices ({probe_detail(names)}). "
+                "Checking PCI devices instead. Verify the driver with 'nvidia-smi'."
+            )
+        if nvidia_smi is not None and names is not None and not names.returncode:
             context.nvidia_gpu_present = True
             details = self.runner.capture(
                 [nvidia_smi, "--query-gpu=name,driver_version", "--format=csv,noheader"]
             )
-            if details.returncode == 0:
+            if details.returncode:
+                self.logger.warn(
+                    f"Cannot query the NVIDIA driver version ({probe_detail(details)}). Showing GPU names only."
+                )
+                self.gpu_descriptions["NVIDIA"].extend(names.stdout.strip().splitlines())
+            else:
                 for line in details.stdout.splitlines():
                     name, _, driver = line.rpartition(",")
                     if name.strip():
@@ -353,7 +371,9 @@ class HardwareDetection:
         if exit_code != 0:
             safe_remove_tree(temp_directory, context.packages)
             context.unregister_temporary_path(temp_directory)
-            raise BuildError("Unable to download NVIDIA's CUDA repository keyring.")
+            raise BuildError(
+                f"Unable to download NVIDIA's CUDA repository keyring from '{keyring_url}'. {transfer_failure(exit_code)}"
+            )
 
         # After the download, so a failed fetch leaves a working configuration.
         self._remove_wsl_cuda_repository()
@@ -390,7 +410,7 @@ class HardwareDetection:
         if installed != release.version:
             raise BuildError(
                 f"Installing '{release.package}={release.package_version}' finished, but "
-                f"'{root}' reports CUDA '{installed or 'unknown'}' instead of {release.version}."
+                f"'{root}' reports CUDA '{installed or 'unknown'}' instead of {release.version}. Verify the installed toolkit and its bin/nvcc executable."
             )
         found = self.find_cuda_root()
         if found is None or found.resolve() != root.resolve():
@@ -542,6 +562,9 @@ class HardwareDetection:
     def read_cuda_architectures(self, cuda_root: Path) -> list[int]:
         completed = self.runner.capture([str(cuda_root / "bin/nvcc"), "--list-gpu-code"])
         if completed.returncode:
+            self.logger.warn(
+                f"'{cuda_root}/bin/nvcc --list-gpu-code' failed ({probe_detail(completed)}). Check the selected CUDA toolkit."
+            )
             return []
         found = {int(value) for value in re.findall(r"sm_([0-9]+)", completed.stdout)}
         return sorted(found)
@@ -606,6 +629,9 @@ class HardwareDetection:
             ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
         )
         if completed.returncode:
+            self.logger.warn(
+                f"Failed to query compute capabilities with nvidia-smi ({probe_detail(completed)}). Check the NVIDIA driver and GPU access."
+            )
             return []
         architectures: list[int] = []
         for line in completed.stdout.splitlines():
@@ -627,13 +653,17 @@ class HardwareDetection:
 
         self.available_architectures = self.read_cuda_architectures(cuda_root)
         if not self.available_architectures:
-            raise BuildError("'nvcc' did not report any supported GPU code targets.")
+            raise BuildError(
+                f"'nvcc' did not report any supported GPU code targets. Check that '{cuda_root}/bin/nvcc --list-gpu-code' lists sm_ targets for your toolkit."
+            )
 
         mode = setting_value("CUDA_ARCH_MODE")
         if mode == "native":
             selected = self.read_installed_gpu_architectures()
             if not selected:
-                self.logger.warn("'nvidia-smi' could not report GPU compute capabilities.")
+                self.logger.warn(
+                    "'nvidia-smi' could not report GPU compute capabilities. Check GPU access or use CUDA_ARCH_MODE=custom with CUDA_ARCHITECTURES set to your GPU targets."
+                )
                 return False
         elif mode == "all":
             selected = list(self.available_architectures)
@@ -659,12 +689,12 @@ class HardwareDetection:
                 if mode == "native":
                     self.logger.warn(
                         f"CUDA toolkit does not support this GPU's 'sm_{architecture}' target "
-                        f"(available: '{available_display}')."
+                        f"(available: '{available_display}'). Select a toolkit that supports this GPU."
                     )
                     return False
                 raise BuildError(
                     f"CUDA toolkit does not support 'sm_{architecture}' "
-                    f"(available: '{available_display}')."
+                    f"(available: '{available_display}'). Correct CUDA_ARCHITECTURES or select a compatible toolkit."
                 )
         if not seen:
             return False
@@ -738,10 +768,9 @@ class HardwareDetection:
                 return
             limit_match = _NVCC_GCC_LIMIT.search(completed.stderr + completed.stdout)
             if limit_match is None:
-                detail = [line for line in completed.stderr.splitlines() if line.strip()]
                 self.logger.warn(
                     "'nvcc' cannot compile FFmpeg's CUDA probe with the selected compiler "
-                    f"('{detail[-1] if detail else 'no diagnostic'}'); CUDA filter compilation "
+                    f"({probe_detail(completed)}); CUDA filter compilation "
                     "is disabled for this run and NVENC/NVDEC are retained."
                 )
                 context.nvidia_arch_flags = ""
@@ -760,11 +789,10 @@ class HardwareDetection:
                         f"it supports); compiling CUDA filters with 'gcc-{fallback}'."
                     )
                     return
-                detail = [line for line in completed.stderr.splitlines() if line.strip()]
                 self.logger.warn(
                     f"'nvcc' rejects the default host compiler, and the installed "
                     f"'gcc-{fallback}' failed its probe too "
-                    f"('{detail[-1] if detail else 'no diagnostic'}'). This run disables CUDA "
+                    f"({probe_detail(completed)}). This run disables CUDA "
                     "filter compilation and retains NVENC/NVDEC."
                 )
                 context.nvidia_arch_flags = ""
@@ -845,7 +873,9 @@ class HardwareDetection:
             else:
                 problem = "Unable to discover NVIDIA's current CUDA toolkit and repository keyring."
             if install_mode == "always":
-                raise BuildError(problem)
+                raise BuildError(
+                    f"{problem} Check access to the NVIDIA repository or set CUDA_INSTALL=never to skip installation."
+                )
             self.logger.warn(f"{problem} Skipping the CUDA toolkit installation.")
             return
         target = newest_supported_release(releases, driver_series)
@@ -875,8 +905,8 @@ class HardwareDetection:
 
     def run(self) -> None:
         context = self.context
-        self.detect_gpu_vendors()
         self.logger.banner("Hardware Detection")
+        self.detect_gpu_vendors()
         # One record rather than three bare prints: these results belong in the
         # build log a bug report will quote, and routing them through the logger
         # is what puts them there on the same timeline as everything around them.

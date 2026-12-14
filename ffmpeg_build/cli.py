@@ -77,7 +77,7 @@ def parse_arguments(argv: list[str]) -> Arguments:
             arguments.compiler = argument.removeprefix("--")
         elif argument == "--compiler":
             if index + 1 >= len(argv):
-                raise UsageError("Missing value for '--compiler'.")
+                raise UsageError("Missing value for '--compiler'. Choose 'gcc' or 'clang'.")
             arguments.compiler = argv[index + 1]
             index += 1
         elif argument.startswith("--compiler="):
@@ -86,7 +86,9 @@ def parse_arguments(argv: list[str]) -> Arguments:
             if argument == "--ffmpeg-source":
                 index += 1
                 if index == len(argv):
-                    raise UsageError("Missing value for '--ffmpeg-source'.")
+                    raise UsageError(
+                        "Missing value for '--ffmpeg-source'. Choose 'git' or 'stable'."
+                    )
                 arguments.ffmpeg_source = argv[index]
             else:
                 arguments.ffmpeg_source = argument.split("=", 1)[1]
@@ -96,21 +98,23 @@ def parse_arguments(argv: list[str]) -> Arguments:
             arguments.cpu_target = "generic"
         elif argument == "--cpu-target":
             if index + 1 >= len(argv):
-                raise UsageError("Missing value for '--cpu-target'.")
+                raise UsageError(f"Missing value for '--cpu-target'. Choose {CPU_TARGET_CHOICES}.")
             arguments.cpu_target = argv[index + 1]
             index += 1
         elif argument.startswith("--cpu-target="):
             arguments.cpu_target = argument.split("=", 1)[1]
         elif argument in ("-j", "--jobs"):
             if index + 1 >= len(argv):
-                raise UsageError(f"Missing value for '{argument}'.")
+                raise UsageError(
+                    f"Missing value for '{argument}'. Supply a positive number of parallel jobs."
+                )
             arguments.jobs = _parse_jobs(argv[index + 1])
             index += 1
         elif argument.startswith("--jobs="):
             arguments.jobs = _parse_jobs(argument.split("=", 1)[1])
         elif argument == "--config":
             if index + 1 >= len(argv):
-                raise UsageError("Missing value for '--config'.")
+                raise UsageError("Missing value for '--config'. Supply the path to a TOML file.")
             if arguments.config_path is not None:
                 raise UsageError("'--config' may only be specified once.")
             arguments.config_path = argv[index + 1]
@@ -129,10 +133,14 @@ def parse_arguments(argv: list[str]) -> Arguments:
         elif argument == "--":
             remainder = argv[index + 1 :]
             if remainder:
-                raise UsageError(f"Unexpected positional arguments: '{' '.join(remainder)}'.")
+                raise UsageError(
+                    f"Unexpected positional arguments: '{' '.join(remainder)}'. Use '--config' to specify a TOML file."
+                )
             break
         else:
-            raise UsageError(f"Unknown option '{argument}'.")
+            raise UsageError(
+                f"Unknown option '{argument}'. Run './{SCRIPT_NAME} --help' to see the supported options."
+            )
         index += 1
 
     if arguments.compiler is not None and arguments.compiler not in COMPILERS:
@@ -170,8 +178,12 @@ def resolve_config_path(raw_path: str, invocation_dir: Path) -> Path:
     package selection, with nothing in the output naming the file that won.
     """
     if not raw_path:
-        raise UsageError("Invalid value for '--config'.")
+        raise UsageError(
+            "Invalid value for '--config'. Supply a nonempty TOML path without control characters."
+        )
     if any(ord(character) < 0x20 or ord(character) == 0x7F for character in raw_path):
-        raise UsageError("Invalid value for '--config'.")
+        raise UsageError(
+            "Invalid value for '--config'. Supply a nonempty TOML path without control characters."
+        )
     candidate = Path(raw_path) if raw_path.startswith("/") else invocation_dir / raw_path
     return Path(os.path.realpath(candidate, strict=False))

@@ -73,7 +73,7 @@ _URL = re.compile(r"(https?://[^\s'\"]+)")
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def _safe_text(text: str) -> str:
+def safe_text(text: str) -> str:
     """Keep control sequences in tool diagnostics from reaching the terminal."""
     return _CONTROLS.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
 
@@ -171,6 +171,8 @@ class Logger:
     def __init__(self, *, debug: bool = False) -> None:
         self.debug_enabled = debug
         self.log_file: Path | None = None
+        self._workspace: Path | None = None
+        self.log_incomplete = False
         # Records from before `attach_log`: the context check runs before the
         # old log may be truncated, and what it reports belongs in the new one.
         self._pending: list[str] = []
@@ -287,22 +289,36 @@ class Logger:
     def _tag(self, level: str) -> Fragment:
         return (_TAGS.get(level, f"[{level}]"), _TAG_COLOR.get(level, ""), level in _BOLD_TAGS)
 
-    def attach_log(self, path: Path) -> None:
+    def attach_log(self, path: Path, *, workspace: Path | None = None) -> None:
         """Write to `path` from now on, starting with the records logged before it."""
         self.log_file = path
+        self._workspace = workspace
+        self.log_incomplete = False
         pending, self._pending = self._pending, []
         self._append(pending)
 
     def _append(self, records: list[str]) -> None:
-        if self.log_file is None or not self.log_file.is_file():
+        if self.log_file is None:
             return
         try:
-            with self.log_file.open("a", encoding="utf-8") as handle:
+            if not self.log_file.is_file():
+                raise OSError("the log is missing or is not a regular file")
+            with self.log_file.open("a", encoding="utf-8", errors="backslashreplace") as handle:
                 handle.writelines(records)
-        except OSError:
-            # A log that cannot be written must not take the build down; the
-            # terminal copy of every record has already been printed.
-            pass
+        except OSError as error:
+            if not self.log_incomplete:
+                self.log_incomplete = True
+                # Calling warn() here would try to write to the same broken log.
+                self._emit(
+                    self._tag("WARN"),
+                    self._text_parts(
+                        safe_text(
+                            f"Build log '{self.log_file}' is incomplete ({error}). "
+                            "Save the terminal output and check disk space and write permissions."
+                        )
+                    ),
+                    stream=self._err,
+                )
 
     def _record(self, level: str, message: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -330,10 +346,13 @@ class Logger:
 
     def line(self, level: str, message: str, *, stream: TextIO | None = None) -> None:
         """Render one record and append it to the build log."""
-        message = _safe_text(message)
+        message = safe_text(message)
         for index, text in enumerate(message.splitlines() or [""]):
             if index == 0:
                 self._emit(self._tag(level), self._text_parts(text), stream=stream)
+                continue
+            if not text:
+                print(file=stream if stream is not None else self._out)
                 continue
             # A wrapped follow-up line hangs under its own indented text, so
             # an indented row reads as one.
@@ -372,6 +391,42 @@ class Logger:
                 self._emit(None, [(key, "", False)], indent=indent)
                 self._emit((" " * (indent + 2) + "=", "dim", False), [shown])
 
+    def _show_flags(self, rows: list[tuple[str, str]], width: int) -> None:
+        self._emit(None, [("Compiler and linker flags", "cyan", True)], indent=COMMAND_INDENT)
+        indent = COMMAND_INDENT + 2
+        workspace = f"{self._workspace}/" if self._workspace is not None else ""
+        if workspace and any(
+            flag.startswith(("-I" + workspace, "-L" + workspace))
+            for _, value in rows
+            for flag in value.split()
+        ):
+            self._emit(
+                None,
+                [("<workspace> = ", "dim", False), (workspace.rstrip("/"), "cyan", False)],
+                indent=indent,
+            )
+        longest = max(len(key) for key, _ in rows)
+        for key, value in rows:
+            # Show a search directory once per option. Repeated libraries can
+            # affect resolution order, so keep every other argument in place.
+            paths: set[str] = set()
+            flags: list[Fragment] = []
+            for flag in value.split():
+                path = flag.startswith(("-I/", "-L/"))
+                if path:
+                    if flag in paths:
+                        continue
+                    paths.add(flag)
+                    if workspace and flag[2:].startswith(workspace):
+                        flag = flag[:2] + "<workspace>/" + flag[2 + len(workspace) :]
+                flags.append((flag, "cyan" if path else "yellow", not path))
+            label = " " * indent + key.ljust(longest)
+            if width - len(label) < 24:
+                self._emit(None, [(key, "", True)], indent=indent)
+                self._emit(None, _spaced(flags), indent=indent + 2)
+            else:
+                self._emit((label, "", True), _spaced(flags), indent=len(label) + 1)
+
     def _show_switches(self, switches: list[str], width: int) -> None:
         self._emit(None, [("Switches", "cyan", True)], indent=COMMAND_INDENT)
         indent = COMMAND_INDENT + 2
@@ -394,7 +449,7 @@ class Logger:
         lead = self._tag("CONFIGURE") if grouped else ("$", "dim", False)
         self._emit(lead, _spaced(parts), indent=COMMAND_INDENT)
 
-    def _show_command(self, words: list[str]) -> None:
+    def _show_command(self, words: list[str], arguments: Sequence[str]) -> None:
         width = self._width(self._out)
         tool = Path(words[0]).name if words else ""
         if not width:
@@ -414,9 +469,19 @@ class Logger:
         options: list[tuple[str, str]] = []
         settings: list[tuple[str, str]] = []
         switches: list[str] = []
-        for word in words[start:]:
+        flags: list[tuple[str, str]] = []
+        for index, word in enumerate(words[start:], start):
             key, equals, value = word.partition("=")
-            if tool == "cmake" and not (equals and key.startswith("-D")):
+            if equals and key in (
+                "--extra-cflags",
+                "--extra-cxxflags",
+                "--extra-ldflags",
+                "--extra-libs",
+                "--nvccflags",
+            ):
+                raw = arguments[index].partition("=")[2]
+                flags.append((key, raw if raw.strip() and raw.isprintable() else value or "''"))
+            elif tool == "cmake" and not (equals and key.startswith("-D")):
                 head.append(word)
             elif not equals:
                 switches.append(word)
@@ -427,7 +492,7 @@ class Logger:
             else:
                 options.append((key, value or "''"))
 
-        if not (options or settings or switches):
+        if not (options or settings or flags or switches):
             self._echo(words)
             return
         self._echo(head, grouped=True)
@@ -436,6 +501,8 @@ class Logger:
         if settings:
             title = "Meson settings" if tool == "meson" else "CMake settings"
             self._show_settings(title, settings, width)
+        if flags:
+            self._show_flags(flags, width)
         if switches:
             self._show_switches(switches, width)
         self._blank()
@@ -474,15 +541,23 @@ class Logger:
         )
         self._record("SKIP", f"{key} {version} {note}")
 
-    def package_failed(self, key: str, version: str, reason: str) -> None:
-        name = _safe_text(f"{key} {version}".strip())
-        reason = _safe_text(reason)
+    def package_failed(
+        self, key: str, version: str, reason: str, details: Sequence[str] = ()
+    ) -> None:
+        name = safe_text(f"{key} {version}".strip())
+        reason, *more = safe_text(reason).splitlines() or ["Unknown package error"]
         self._emit(
             self._tag("FAIL"),
             [(f"{name}:", "red", True), (" ", "", False), *self._text_parts(reason)],
             stream=self._err,
         )
         self._record("ERROR", f"{name} {reason}")
+        for detail in (*more, *details):
+            for line in safe_text(detail).splitlines():
+                self._emit(
+                    None, self._text_parts(line, "dim"), stream=self._err, indent=self._text_column
+                )
+                self._record("ERROR", line)
 
     def summary(self, built: int, reused: int, failed: int, elapsed: str) -> None:
         segments: list[Fragment] = [(f"{built} built", "green", True)]
@@ -573,7 +648,7 @@ class Logger:
         """Group options for display only. The log retains the exact command in execution order."""
         words = [shellquote.quote(word) for word in arguments]
         if not quiet or self.debug_enabled:
-            self._show_command(words)
+            self._show_command(words, arguments)
         self._record("RUN", " ".join(words))
 
     def time(self, message: str, *, quiet: bool = False) -> None:
@@ -617,7 +692,7 @@ class Logger:
 
     def hint(self, message: str) -> None:
         """A dim follow-up under the previous record's text, such as a log location."""
-        message = _safe_text(message)
+        message = safe_text(message)
         self._emit(None, [(message, "dim", False)], indent=self._text_column)
         self._record("INFO", message)
 
@@ -630,7 +705,7 @@ class Logger:
         self.line("WARN", message, stream=self._err)
 
     def error(self, message: str) -> None:
-        message = _safe_text(message)
+        message = safe_text(message)
         lines = message.splitlines() or [""]
         tag = self._tag("ERROR")
         self._emit(tag, self._text_parts(lines[0], "red"), stream=self._err)

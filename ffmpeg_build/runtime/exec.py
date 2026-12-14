@@ -11,6 +11,7 @@ for the same reason.
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import signal
@@ -26,7 +27,7 @@ from pathlib import Path
 from . import shellquote
 from .download_progress import DownloadProgress, progress_arguments, terminal_progress
 from .errors import BuildError, SignalStop
-from .logging import Logger, format_duration
+from .logging import Logger, format_duration, safe_text
 
 # Supported hosts provide the bootstrap toolchain in these administrator-
 # controlled locations. Starting from a deterministic base prevents an
@@ -177,6 +178,42 @@ class _Deadline:
         _signal_group(pgid, signal.SIGKILL)
 
 
+def command_status(code: int) -> str:
+    if code >= 0:
+        return f"exit code {code}"
+    try:
+        return f"signal {signal.Signals(-code).name}"
+    except ValueError:
+        return f"signal {-code}"
+
+
+def probe_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """Summarize a required check without dumping a tool's help or version listing."""
+    status = command_status(result.returncode)
+    diagnostic = result.stderr.strip()
+    if diagnostic:
+        return f"{status}: {diagnostic.splitlines()[-1][:500]}"
+    return f"{status}, no diagnostic on stderr"
+
+
+def transfer_failure(code: int) -> str:
+    if code == 124:
+        return "The builder stopped the transfer at its time limit. Check connectivity or increase the timeout for this lookup."
+    advice = {
+        6: "Check DNS resolution for the download host.",
+        7: "Check connectivity to the download host and your proxy settings.",
+        22: "Check the HTTP status and whether this release is still available at the URL.",
+        23: "Check free space and write access in the build folder.",
+        28: "The transfer timed out. Check connectivity to the download host before retrying.",
+        60: "Check the system clock and trusted CA certificates before retrying.",
+        63: "Check the archive size against DOWNLOAD_MAX_BYTES.",
+        127: "Check that curl is installed and executable.",
+    }
+    return f"curl reported {command_status(code)}. " + advice.get(
+        code, "Check the download URL and curl's diagnostic."
+    )
+
+
 class CommandFailed(BuildError):
     """A logged command exited non-zero."""
 
@@ -301,32 +338,34 @@ class Runner:
 
     # -- logging helpers -------------------------------------------------
 
-    def _log_size(self) -> int:
-        if self.log_file is None or not self.log_file.is_file():
-            return 0
+    def _log_size(self) -> int | None:
+        if self.log_file is None:
+            return None
         try:
             return self.log_file.stat().st_size
-        except OSError:
-            return 0
+        except OSError as error:
+            self.logger.warn(
+                f"Cannot locate the start of command output in '{self.log_file}' ({error}). Check access to the log. Automatic replay is unavailable for this command."
+            )
+            return None
 
-    def _replay_log(self, start: int) -> None:
-        """Replay only the failed command's newly appended output.
-
-        The original stays in the log, so this is written straight to stderr
-        rather than through the logger, which would duplicate it there.
-        """
-        if self.log_file is None or not self.log_file.is_file():
+    def _replay_log(self, start: int | None) -> None:
+        """Read the failed command's output without copying it back into the log."""
+        if self.log_file is None or start is None:
             return
         try:
-            with self.log_file.open("rb") as handle:
-                handle.seek(start)
-                sys.stderr.flush()
-                sys.stderr.buffer.write(b"\n")
-                for payload in iter(lambda: handle.read(65536), b""):
-                    sys.stderr.buffer.write(payload)
-                sys.stderr.buffer.flush()
-        except OSError:
-            return
+            with self.log_file.open("rb") as source:
+                source.seek(start)
+                with io.TextIOWrapper(
+                    source, encoding="utf-8", errors="replace", newline=""
+                ) as handle:
+                    for payload in iter(lambda: handle.read(65536), ""):
+                        sys.stderr.write(safe_text(payload))
+                    sys.stderr.flush()
+        except OSError as error:
+            self.logger.warn(
+                f"Could not replay the failed command's output from '{self.log_file}' ({error}). Check read access to the log."
+            )
 
     # -- execution -------------------------------------------------------
 
@@ -352,10 +391,15 @@ class Runner:
                 progress_label=download if download and terminal_progress() else "",
             )
         except FileNotFoundError as error:
-            self.logger.error(f"Unable to run command: {error}")
+            self.logger.error(
+                f"Cannot run '{arguments[0]}' in '{cwd or NEUTRAL_DIRECTORY}': {error}. "
+                "Check the missing path, including the executable, its interpreter and the log directory."
+            )
             return 127
         except OSError as error:
-            raise BuildError(f"Unable to run or record command output: {error}") from error
+            raise BuildError(
+                f"Unable to run or record command output for '{arguments[0]}' in '{cwd or NEUTRAL_DIRECTORY}': {error}"
+            ) from error
 
     def _run_logged(
         self,
@@ -392,7 +436,7 @@ class Runner:
         working_directory = str(cwd if cwd is not None else NEUTRAL_DIRECTORY)
         deadline = _Deadline(timeout)
         replay = not self.debug and self.log_file is not None
-        start = self._log_size()
+        start = self._log_size() if replay else None
 
         try:
             if progress_label or (self.debug and self.log_file is not None):
@@ -442,11 +486,13 @@ class Runner:
             # Only reached with the timer idle or already joined; this covers
             # the paths that left the managed block through an exception.
             deadline.stop()
-        if deadline.expired and exit_code < 0:
-            self.logger.warn(f"Command timed out after {timeout} seconds and was stopped.")
-            exit_code = 124
         if replay and exit_code != 0:
             self._replay_log(start)
+        if deadline.expired and exit_code < 0:
+            self.logger.warn(
+                f"Command timed out after {timeout} seconds and was stopped. Check '{arguments[0]}' in '{working_directory}' before increasing the timeout."
+            )
+            exit_code = 124
 
         # Only the slow commands get a timing line. A compile that ran for
         # twenty minutes is worth recording; a version probe that took no
@@ -537,12 +583,55 @@ class Runner:
             arguments, cwd=cwd, env_overrides=env_overrides, stdin_text=stdin_text
         )
         if exit_code != 0:
-            notify_failure(f"Command failed: '{command_display}'.")
-            raise CommandFailed(
-                f"Command failed with exit code {exit_code}: '{command_display}'.",
+            tool = Path(arguments[0]).name
+            directory = cwd or NEUTRAL_DIRECTORY
+            error = CommandFailed(
+                f"'{tool}' failed with {command_status(exit_code)} in '{directory}'.",
                 exit_code,
                 command_display,
             )
+            if self.log_file is None or self.logger.log_incomplete or len(command_display) <= 160:
+                error.add_note(f"Command: {command_display}")
+            else:
+                error.add_note(
+                    "The RUN entry before this failure in the build log contains the full command."
+                )
+            if exit_code == 127:
+                error.add_note("Check the command and any tools it invokes on the build PATH.")
+            elif exit_code == -signal.SIGKILL:
+                error.add_note(
+                    "Check the system log for an out-of-memory kill. If memory ran out, retry with fewer parallel jobs."
+                )
+            elif tool == "sudo" and "apt" in arguments:
+                error.add_note(
+                    "Check the first APT error for a repository, package or lock problem. "
+                    "If another installer holds the lock, wait for it to finish before retrying."
+                )
+            elif tool == "sudo":
+                error.add_note(
+                    "Check the privileged command's output and confirm 'sudo -v' succeeds in your terminal."
+                )
+            elif tool in ("make", "ninja"):
+                error.add_note(
+                    "Look for the first failed build step above. If parallel output hides it, "
+                    "retry the builder with --jobs 1 and FFMPEG_BUILD_DEBUG=ON."
+                )
+            elif tool in ("configure", "Configure") or (
+                tool == "sh" and len(arguments) > 1 and Path(arguments[1]).name == "configure"
+            ):
+                logs = [directory / "ffbuild/config.log", directory / "config.log"]
+                log = next((path for path in logs if path.is_file()), None)
+                if log:
+                    error.add_note(f"Check the failed compiler or dependency test in '{log}'.")
+                else:
+                    error.add_note(
+                        "Check the configure output for an unsupported option or missing development library."
+                    )
+            else:
+                error.add_note(
+                    "Check the first error from this command. If there was no output, retry the build with FFMPEG_BUILD_DEBUG=ON to see each step."
+                )
+            raise error
 
     def capture(
         self,
@@ -581,6 +670,13 @@ class Runner:
                     stdout.decode(errors="replace"),
                     stderr.decode(errors="replace"),
                 )
+        except subprocess.TimeoutExpired as error:
+            return subprocess.CompletedProcess(
+                list(arguments),
+                124,
+                "",
+                f"'{arguments[0]}' timed out after {error.timeout} seconds",
+            )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(list(arguments), 127, "", str(error))
 
@@ -608,7 +704,9 @@ class Runner:
             ["sudo", "-v"], cwd=NEUTRAL_DIRECTORY, env=self.child_environment(), check=False
         )
         if completed.returncode != 0:
-            raise BuildError("Unable to validate 'sudo' credentials.")
+            raise BuildError(
+                f"Unable to validate 'sudo' credentials ({command_status(completed.returncode)}). Run 'sudo -v' in a terminal and confirm your account has sudo access before retrying."
+            )
         self.start_sudo_keepalive()
 
     def start_sudo_keepalive(self) -> None:
@@ -629,7 +727,11 @@ class Runner:
             while not self._keepalive_stop.wait(50):
                 # -n never prompts. If the credential cannot be refreshed
                 # without one, stop instead of spinning.
-                if self.capture(["sudo", "-n", "-v"], timeout=10).returncode != 0:
+                result = self.capture(["sudo", "-n", "-v"], timeout=10)
+                if result.returncode != 0:
+                    self.logger.warn(
+                        f"Could not refresh sudo credentials ({probe_detail(result)}). A later installation may need you to authenticate again."
+                    )
                     return
 
         self._keepalive_thread = threading.Thread(

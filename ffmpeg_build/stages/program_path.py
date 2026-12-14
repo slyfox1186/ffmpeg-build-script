@@ -271,7 +271,9 @@ def apply_program_path(context: BuildContext, invocation_dir: Path) -> None:
     try:
         _set_program_path(context, hidden, install_bin)
     except _SETUP_ERRORS as error:
-        logger.warn(f"FFmpeg is installed, but setting up your PATH failed: {error}")
+        logger.warn(
+            f"FFmpeg is installed, but setting up your PATH failed: {error}. Use '{install_bin}/ffmpeg' directly until you correct the shell setup."
+        )
 
 
 def _set_program_path(

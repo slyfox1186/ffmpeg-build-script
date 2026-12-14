@@ -15,7 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .errors import BuildError
-from .exec import Runner
+from .exec import Runner, command_status, probe_detail
 from .logging import Logger
 from .paths import safe_remove_tree
 
@@ -88,7 +88,9 @@ class GitCloner:
             ).returncode:
                 return False
             if not self._update_submodules(source):
-                raise BuildError(f"Unable to restore the submodules in '{source}'.")
+                raise BuildError(
+                    f"Unable to restore the submodules in '{source}'. Check access to the repositories listed in .gitmodules."
+                )
         return (
             self.runner.capture(
                 [
@@ -118,8 +120,18 @@ class GitCloner:
                 cwd=source,
                 timeout=self.operation_timeout,
             )
-            if integrity.returncode in (0, 127):
-                raise BuildError(f"Unable to prepare a clean working copy from '{source}'.")
+            if integrity.returncode in (0, 124, 127):
+                reason = (
+                    probe_detail(integrity)
+                    if integrity.returncode
+                    else "the cached Git objects passed verification"
+                )
+                raise BuildError(
+                    f"Unable to prepare a clean working copy from '{source}' ({reason}). Check free space and permissions in '{self.packages}'."
+                )
+            self.logger.warn(
+                f"Git could not verify the cached checkout at '{source}' ({probe_detail(integrity)}). Trying the upstream source."
+            )
         return restored
 
     def clone(
@@ -198,9 +210,13 @@ class GitCloner:
                 break
             self._discard(clone_parent)
             if attempt < attempts:
-                self.logger.warn(f"Failed to clone '{repository_url}'; retrying once.")
+                self.logger.warn(
+                    f"Failed to clone '{repository_url}' ({command_status(status)}). Retrying once."
+                )
         else:
-            self.logger.warn(f"Unable to obtain the {repository_name} checkout.")
+            self.logger.warn(
+                f"Unable to obtain the {repository_name} checkout ({command_status(status)}). Check the Git diagnostic and free space in '{self.packages}'."
+            )
             return None
 
         if mode in ("pinned", "pinned-recurse"):
@@ -211,6 +227,9 @@ class GitCloner:
                 timeout=self.operation_timeout,
             )
             if status != 0:
+                self.logger.warn(
+                    f"Git could not check out '{expected_commit}' from '{repository_url}' ({command_status(status)}). Verify that the commit is available."
+                )
                 self._discard(clone_parent)
                 return None
 
@@ -224,7 +243,7 @@ class GitCloner:
         ):
             self._discard(clone_parent)
             self.logger.warn(
-                f"Cloned '{repository_url}', but its checked-out commit did not match the requested release."
+                f"Cloned '{repository_url}', but could not verify its revision (expected {expected_commit or 'a full commit ID'}, found {actual_commit or 'no readable HEAD'})."
             )
             return None
 
@@ -237,7 +256,9 @@ class GitCloner:
             )
             if status != 0:
                 self._discard(clone_parent)
-                raise BuildError(f"Unable to restore the origin of '{repository_name}'.")
+                raise BuildError(
+                    f"Unable to restore the origin of '{repository_name}' ({command_status(status)}). Check write access to the Git configuration."
+                )
 
         if target_directory.is_symlink():
             raise BuildError(f"Refusing a symlinked Git destination: '{target_directory}'.")
@@ -289,6 +310,10 @@ class GitCloner:
             env_overrides={"GIT_TERMINAL_PROMPT": "0"},
             timeout=self.clone_timeout,
         )
+        if status:
+            self.logger.warn(
+                f"Git submodule update failed in '{directory}' ({command_status(status)}). Verify access to the submodule URLs and recorded commits."
+            )
         return status == 0
 
     def _discard(self, clone_parent: Path) -> None:

@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import sys
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -21,7 +20,13 @@ from ..registry import PACKAGES, Gate
 from ..runtime.context import BuildContext
 from ..runtime.download import archive_output_directory
 from ..runtime.errors import BuildError
-from ..runtime.exec import Runner, base_environment, defer_cancellation
+from ..runtime.exec import (
+    Runner,
+    base_environment,
+    command_status,
+    defer_cancellation,
+    probe_detail,
+)
 from ..runtime.host import march
 from ..runtime.logging import Logger, format_duration
 from ..runtime.paths import DirectoryLock, safe_remove_tree
@@ -314,7 +319,9 @@ class FFmpegStage:
     def validate_required_features(self, config_file: Path) -> None:
         """Fail when configure silently dropped a requested feature."""
         if not config_file.is_file():
-            raise BuildError(f"FFmpeg configuration file is missing: '{config_file}'.")
+            raise BuildError(
+                f"FFmpeg configuration file is missing: '{config_file}'. Check '{config_file.with_suffix('.log')}' for failed tests before rebuilding."
+            )
         text = config_file.read_text(encoding="utf-8", errors="replace")
         present = set(text.splitlines())
         missing = [
@@ -324,7 +331,7 @@ class FFmpegStage:
         ]
         if missing:
             raise BuildError(
-                f"FFmpeg configure did not retain requested feature(s): {' '.join(missing)}"
+                f"FFmpeg configure did not retain requested feature(s): {' '.join(missing)}. Check '{config_file.with_suffix('.log')}' for failed dependency checks."
             )
 
     # -- installation validation -----------------------------------------
@@ -342,7 +349,9 @@ class FFmpegStage:
         for binary in binaries:
             binary_path = install_prefix / "bin" / binary
             if not os.access(binary_path, os.X_OK):
-                raise BuildError(f"FFmpeg installation is incomplete: '{binary_path}' is missing.")
+                raise BuildError(
+                    f"FFmpeg installation is incomplete: '{binary_path}' is missing or not executable. Check the install output and executable permissions."
+                )
 
         version_lines: list[str] = []
         for binary in binaries:
@@ -359,23 +368,21 @@ class FFmpegStage:
                     if output:
                         handle.write(f"{output}\n")
             if completed.returncode != 0:
-                if output:
-                    print(f"\n{output}", file=sys.stderr)
                 raise BuildError(
-                    f"'{binary}' version check failed with exit code {completed.returncode}: "
-                    f"'{command_display}'."
+                    f"'{binary}' version check failed ({probe_detail(completed)}). "
+                    f"Check '{command_display}' for missing runtime libraries or an incompatible binary."
                 )
             version_line = output.split("\n", 1)[0]
             if not version_line:
                 raise BuildError(
-                    f"'{binary}' version check returned no output: '{command_display}'."
+                    f"'{binary}' version check returned no output: '{command_display}'. Check that the installed file is a working FFmpeg program."
                 )
             match = _VERSION_LINE.match(version_line)
             reported = match.group("version") if match and match.group("tool") == binary else None
             if reported != expected_version:
                 raise BuildError(
                     f"'{binary}' reported version '{reported or 'unknown'}', "
-                    f"expected '{expected_version}'."
+                    f"expected '{expected_version}'. Check '{binary_path}' for a stale or mismatched installation."
                 )
             version_lines.append(version_line)
 
@@ -384,10 +391,15 @@ class FFmpegStage:
                 [str(install_prefix / "bin/ffmpeg"), "-hide_banner", f"-{capability}"],
                 timeout=20,
             )
-            if completed.returncode != 0 or not any(
-                _CODEC_ROW.match(line) for line in completed.stdout.splitlines()
-            ):
-                raise BuildError(f"Installed FFmpeg did not report any {capability}.")
+            command = f"{install_prefix}/bin/ffmpeg -hide_banner -{capability}"
+            if completed.returncode:
+                raise BuildError(
+                    f"Could not list FFmpeg {capability} ({probe_detail(completed)}). Check '{command}' and its runtime libraries."
+                )
+            if not any(_CODEC_ROW.match(line) for line in completed.stdout.splitlines()):
+                raise BuildError(
+                    f"Installed FFmpeg did not report any {capability}. Check '{command}' for codec entries and review the configure options."
+                )
 
         if display_results:
             self.logger.banner(f"FFmpeg installation verified ({install_prefix}/bin)")
@@ -465,14 +477,21 @@ class FFmpegStage:
                     status = self.context.runner.run_logged(command)
                 except (BuildError, OSError) as error:
                     self.logger.warn(f"Restoring '{target}' failed: {error}")
-                    status = 1
+                    restored = False
+                    continue
                 if status == 0:
                     self.logger.notice(f"Restored the previous state of '{target}'.")
                 else:
                     restored = False
-                    self.logger.warn(f"Could not restore '{target}'.")
+                    self.logger.warn(
+                        f"Could not restore '{target}' ({command_status(status)}). Check sudo access and write permissions before recovering the installation."
+                    )
         if deferred:
-            self.logger.warn("Cancellation was held off until the previous programs were restored.")
+            self.logger.warn(
+                "Cancellation was held off until the previous programs were restored."
+                if restored
+                else "Cancellation was deferred while restoring the previous programs. Restoration was incomplete."
+            )
         return restored
 
     def promote_installation(
@@ -507,7 +526,7 @@ class FFmpegStage:
                 )
                 if status != 0:
                     raise BuildError(
-                        f"Installing FFmpeg into '{install_prefix}' failed with exit code {status}."
+                        f"Installing FFmpeg into '{install_prefix}' failed with {command_status(status)}. Check the install output, space and write access at the destination."
                     )
                 self.validate_installation(ffmpeg_version, ffplay_enabled, install_prefix)
             except BaseException as error:
@@ -560,12 +579,16 @@ class FFmpegStage:
         if context.ffmpeg_source == "stable":
             release = context.versions.ffmpeg()
             if release is None or not DEFAULT_VERSION_PATTERN.fullmatch(release):
-                raise BuildError("Unable to determine the latest stable FFmpeg release.")
+                raise BuildError(
+                    "Unable to determine the latest stable FFmpeg release. Check access to the FFmpeg release index and the available source archives."
+                )
             ffmpeg_version = release
         else:
             commit = context.resolver.remote_head_commit(FFMPEG_GIT, "refs/heads/master")
             if commit is None or not is_full_commit(commit):
-                raise BuildError("Unable to determine the latest FFmpeg master commit.")
+                raise BuildError(
+                    f"Unable to determine the latest FFmpeg master commit. Check access to '{FFMPEG_GIT}' and its master branch."
+                )
             ffmpeg_version = f"git-{commit}"
 
         marker_file = context.marker_path("ffmpeg")
@@ -682,7 +705,9 @@ class FFmpegStage:
             [str(source_directory / "configure"), "--help"], cwd=source_directory
         )
         if configure_help.returncode != 0:
-            raise BuildError("Unable to inspect the selected FFmpeg release's configure options.")
+            raise BuildError(
+                f"Unable to inspect the selected FFmpeg release's configure options ({probe_detail(configure_help)}). Check that '{source_directory}/configure --help' can run."
+            )
         try:
             configure_script = (source_directory / "configure").read_text(
                 encoding="utf-8", errors="replace"
@@ -764,7 +789,9 @@ class FFmpegStage:
             if commit is None:
                 commit = context.cloner.clone(FFMPEG_GIT, "ffmpeg-git", reference="master")
             if commit is None:
-                raise BuildError("Unable to obtain the FFmpeg master checkout.")
+                raise BuildError(
+                    f"Unable to obtain the FFmpeg master checkout. Check the Git output for '{FFMPEG_GIT}' and free space under '{context.packages}'."
+                )
             source_directory = context.packages / "ffmpeg-git"
             if ffmpeg_version != f"git-{commit}":
                 # Master advanced between discovery and clone. Reprobe the actual source.
@@ -783,15 +810,20 @@ class FFmpegStage:
         context.execute([str(source_directory / "configure"), *planned], cwd=build_directory)
 
         config_mak = build_directory / "ffbuild/config.mak"
+        advice = (
+            f"Check '{config_mak.with_suffix('.log')}' for failed compiler or dependency tests."
+        )
         if not config_mak.is_file():
-            raise BuildError("FFmpeg configure did not produce 'ffbuild/config.mak'.")
+            raise BuildError(f"FFmpeg configure did not produce 'ffbuild/config.mak'. {advice}")
         config_text = set(config_mak.read_text(encoding="utf-8", errors="replace").splitlines())
         if "CONFIG_FFMPEG=yes" not in config_text:
-            raise BuildError("FFmpeg configure disabled the 'ffmpeg' program.")
+            raise BuildError(f"FFmpeg configure disabled the 'ffmpeg' program. {advice}")
         if "CONFIG_FFPROBE=yes" not in config_text:
-            raise BuildError("FFmpeg configure disabled 'ffprobe'.")
+            raise BuildError(f"FFmpeg configure disabled 'ffprobe'. {advice}")
         if ffplay_enabled and "CONFIG_FFPLAY=yes" not in config_text:
-            raise BuildError("FFmpeg configure disabled 'ffplay' despite SDL2 being selected.")
+            raise BuildError(
+                f"FFmpeg configure disabled 'ffplay' despite SDL2 being selected. {advice}"
+            )
         self.validate_required_features(config_mak)
 
         context.make(build_directory)
@@ -1039,14 +1071,18 @@ def report_success(context: BuildContext) -> None:
 def _report_installed(context: BuildContext) -> None:
     ffmpeg_path = INSTALL_PREFIX / "bin/ffmpeg"
     if not os.access(ffmpeg_path, os.X_OK):
-        raise BuildError(f"The build completed, but '{ffmpeg_path}' is missing or not executable.")
+        raise BuildError(
+            f"The build completed, but '{ffmpeg_path}' is missing or not executable. Check install permissions and whether another install replaced it."
+        )
 
     def ask(*arguments: str) -> str:
         result = Runner(context.logger, base_environment()).capture(
             [str(ffmpeg_path), *arguments], timeout=20
         )
         if result.returncode != 0:
-            raise BuildError(f"Unable to read installed FFmpeg capabilities: {result.stderr}")
+            raise BuildError(
+                f"Unable to read installed FFmpeg capabilities with '{ffmpeg_path} {' '.join(arguments)}' ({probe_detail(result)}). Check the installed binary and its runtime libraries."
+            )
         return result.stdout
 
     version_line = ask("-version").split("\n", 1)[0] or "unknown"
