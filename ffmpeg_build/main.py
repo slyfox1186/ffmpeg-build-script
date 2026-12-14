@@ -142,41 +142,6 @@ def _combined_size(paths: list[Path]) -> int | None:
     return total
 
 
-def cleanup_summary(build_root: Path | None, old_roots: list[Path]) -> str:
-    """List only the folders still awaiting consent, with their absolute paths."""
-    folders = ([build_root] if build_root is not None else []) + old_roots
-    if not folders:
-        return "There are no build folders to delete."
-    lines: list[str] = []
-    total = 0
-    measured = True
-    for path in folders:
-        size = tree_size(path)
-        if size is None:
-            measured = False
-        else:
-            total += size
-        label = "Build folder" if path == build_root else "Old build folder"
-        shown = format_size(size) if size is not None else "size unknown"
-        lines.extend([f"{label} ({shown})", f"  {path}"])
-    if not measured:
-        lines.append("Some sizes could not be measured. Total space to free is unknown.")
-    elif len(folders) > 1:
-        lines.append(f"Estimated space to free across all folders: {format_size(total)}.")
-    lines.extend(
-        [
-            "",
-            "Yes   Delete all sources, libraries, records and logs in these folders.",
-            "No    Keep these folders and reuse completed work on the next build."
-            if build_root is not None
-            else "No    Keep these old folders.",
-            "",
-            "Your installed FFmpeg programs will stay in place either way.",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def validate_build_settings(
     selection: Selection, debug_value: str, ffmpeg_source: str = "git"
 ) -> None:
@@ -802,9 +767,7 @@ class Orchestrator:
                 )
                 return
             old_roots = self._old_roots()
-            self.logger.banner("Review cleanup")
-            self.logger.info(cleanup_summary(resolved, old_roots))
-            if not self._confirm_deletion():
+            if not self._review_cleanup(resolved, old_roots):
                 return
             try:
                 lock.assert_current()
@@ -835,10 +798,18 @@ class Orchestrator:
                 f"Run '{CLEANUP_COMMAND}' in a terminal to review them."
             )
             return
-        self.logger.banner("Review cleanup")
-        self.logger.info(cleanup_summary(None, leftovers))
-        if self._confirm_deletion():
+        if self._review_cleanup(None, leftovers):
             self._remove_old_roots(leftovers)
+
+    def _review_cleanup(self, build_root: Path | None, old_roots: list[Path]) -> bool:
+        folders = ([build_root] if build_root is not None else []) + old_roots
+        if not folders:
+            self.logger.info("There are no build folders to delete.")
+            return False
+        self.logger.cleanup_preview(
+            [(path, tree_size(path)) for path in folders], has_build=build_root is not None
+        )
+        return self._confirm_deletion()
 
     def _confirm_deletion(self) -> bool:
         """Ask until the answer is yes or no; no answer at all deletes nothing."""

@@ -662,6 +662,53 @@ class Logger:
         if self.debug_enabled:
             self.line("DEBUG", message)
 
+    def cleanup_preview(
+        self, folders: Sequence[tuple[Path, int | None]], *, has_build: bool
+    ) -> None:
+        """Show every deletion target and keep wrapped choices aligned with their text."""
+        self.banner("Review cleanup")
+        rows = []
+        for index, (path, size) in enumerate(folders):
+            label = "Build folder" if has_build and index == 0 else "Old folder"
+            value = str(path)
+            if not value.isprintable():
+                value = repr(value)
+            if len(folders) > 1:
+                shown = format_size(size) if size is not None else "size unknown"
+                value += f"  ({shown})"
+            rows.append((label, value))
+
+        sizes = [size for _, size in folders if size is not None]
+        estimate = (
+            f"About {format_size(sum(sizes))}"
+            if len(sizes) == len(folders)
+            else "Unknown. Could not measure every folder."
+        )
+        rows.extend([("Space to free", estimate), ("Unchanged", "Installed FFmpeg tools")])
+        width = self._width(self._out)
+        column = max(len(label) for label, _ in rows) + 1
+        for label, value in rows:
+            lead = f"  {label:<{column}}"
+            if width and len(lead) + 1 + len(value) > width:
+                self._emit(None, [(label, "cyan", True)], indent=2)
+                self._emit(None, [(value, "", False)], indent=4)
+            else:
+                self._emit((lead, "cyan", True), [(value, "", False)])
+            self._record("INFO", f"{label}: {value}")
+
+        self._blank()
+        target = "this folder" if len(folders) == 1 else "these folders"
+        keep = f"Keep {target}"
+        if has_build:
+            keep += " and reuse completed work on the next build"
+        choices = [
+            ("Yes)", "red", f"Delete all sources, libraries, records and logs in {target}."),
+            ("No)", "green", f"{keep}."),
+        ]
+        for choice, style, message in choices:
+            self._emit((f"  {choice:<5}", style, True), [(message, "", False)])
+            self._record("INFO", f"{choice} {message}")
+
     def prompt(self, question: str) -> str:
         """Ask on the terminal under a `[PROMPT]` tag and record the answer.
 

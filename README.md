@@ -1218,7 +1218,8 @@ the workspace path once and uses `<workspace>` in include and library paths.
 Repeated search directories appear once per option. These display shortcuts
 leave the actual arguments and the saved configuration unchanged.
 
-The cleanup prompt shows each full folder path and its estimated size.
+The cleanup prompt shows full folder paths and the estimated space you can free.
+The Yes and No choices explain what happens to the build files.
 Answering no keeps those folders for reuse. Neither answer removes the
 installed programs.
 
