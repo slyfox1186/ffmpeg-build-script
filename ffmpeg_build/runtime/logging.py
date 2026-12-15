@@ -700,7 +700,7 @@ class Logger:
         target = "this folder" if len(folders) == 1 else "these folders"
         keep = f"Keep {target}"
         if has_build:
-            keep += " and reuse completed work on the next build"
+            keep += " to reuse completed work and speed up the next build"
         choices = [
             ("Yes)", "red", f"Delete all sources, libraries, records and logs in {target}."),
             ("No)", "green", f"{keep}."),
