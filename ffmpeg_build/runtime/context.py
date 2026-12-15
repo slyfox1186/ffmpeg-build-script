@@ -369,6 +369,10 @@ class BuildContext:
             return symbols.returncode == 0 and "ass_add_bitmaps_avx2" in symbols.stdout.splitlines()
         if key == "x265":
             return self.x265_multilib_ready()
+        if key == "srt":
+            return self.workspace_pkgconf_modules_ready("srt") and self._static_pkgconf_links(
+                "srt", "srt_socket", ["srt/srt.h"]
+            )
         if key == "ffmpeg":
             return os.access("/usr/local/bin/ffmpeg", os.X_OK) and os.access(
                 "/usr/local/bin/ffprobe", os.X_OK
@@ -390,7 +394,6 @@ class BuildContext:
 
     def x265_multilib_ready(self) -> bool:
         archive = self.workspace / "lib/libx265.a"
-        include = self.workspace / "include"
         if not archive.is_file() or not self.workspace_pkgconf_modules_ready("x265"):
             return False
         # The standalone 8-bit archive has the public C API but neither high-depth namespace.
@@ -403,12 +406,60 @@ class BuildContext:
         other_depths = {f"x265_{depth}bit::{api[0]}(int)" for depth in (10, 12)}
         if not other_depths.issubset(symbols.stdout.splitlines()):
             return False
-        # Absolute header paths prevent a distribution copy from satisfying the probe.
-        return self.compile_probe(
+        return self._static_pkgconf_links(
+            "x265",
+            "x265_api_get",
+            ["x265_config.h", "x265.h"],
             f"#if X265_BUILD != {api[1]}\n#error x265 header and archive ABI differ\n#endif\n"
             "const x265_api *(*probe)(int) = x265_api_get;\n",
-            ["-include", str(include / "x265_config.h"), "-include", str(include / "x265.h")],
         )
+
+    def _static_pkgconf_links(
+        self, module: str, symbol: str, headers: Sequence[str], checks: str = ""
+    ) -> bool:
+        # CMake records implicit C++ runtime libraries in Libs.private. They can
+        # disappear after a compiler change even when pkg-config --exists passes.
+        archive = Path(self.pkgconf_variable(module, "libdir")) / f"lib{module}.a"
+        if module == "x265" and archive != self.workspace / "lib/libx265.a":
+            return False
+        if not archive.is_absolute() or not path_is_within(archive, self.workspace):
+            return False
+        result = self.runner.capture(["pkg-config", "--static", "--libs", module])
+        flags = result.stdout.split()
+        if result.returncode or f"-l{module}" not in flags or not archive.is_file():
+            return False
+        # Keep the library order while preventing a system copy from passing the check.
+        flags[flags.index(f"-l{module}")] = str(archive)
+        includes = []
+        for name in headers:
+            header = self.workspace / "include" / name
+            if not header.is_file() or not path_is_within(header, self.workspace):
+                return False
+            includes.extend(["-include", str(header)])
+        probe = self.runner.capture(
+            [
+                self.env.get("CC", "cc"),
+                *self.env.get("LDFLAGS", "").split(),
+                f"-I{self.workspace}/include",
+                *includes,
+                "-x",
+                "c",
+                "-",
+                "-x",
+                "none",
+                *flags,
+                "-o",
+                os.devnull,
+            ],
+            stdin_text=(
+                f"{checks}#include <stdint.h>\nstatic volatile intptr_t ref;\n"
+                f"int main(void) {{ ref = (intptr_t) {symbol}; return 0; }}\n"
+            ),
+        )
+        if probe.returncode:
+            self.logger.warn(f"{module} failed the static C link check. {probe.stderr.strip()}")
+            return False
+        return True
 
     def workspace_static_library_links(self, library: str, source: str) -> bool:
         """Validate static encoder archives with FFmpeg's C linker on reuse.
@@ -681,7 +732,8 @@ class BuildContext:
                 "meson": "Check that the workspace Meson launcher can run with the current Python.",
                 "ffmpeg": "Check that /usr/local/bin/ffmpeg and ffprobe are executable.",
                 "liblame": "Check that the compiler can link the static libmp3lame archive.",
-                "x265": "Check the 8, 10 and 12-bit symbols in lib/libx265.a and the matching headers.",
+                "x265": "Check all three bit depths, the matching headers and the static link flags.",
+                "srt": "Check that the C compiler can link libsrt.a with the static pkg-config flags.",
                 "libass": "Check that libass.a defines ass_add_bitmaps_avx2.",
                 "openssl": f"Verify that libcrypto.a uses the system CA directory '{artifacts.OPENSSL_DIRECTORY}'.",
                 "svt-av1": "Check that the static SvtAv1Enc library links with the installed headers.",

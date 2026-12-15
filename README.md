@@ -725,14 +725,11 @@ original pin. A configure or compile failure is never retried with the other
 implementation. FFmpeg runs the resolver as `pkg-config`, which both
 install, so workspaces configured with `pkgconf` reconfigure FFmpeg once,
 whenever the FFmpeg source is available to check.
-x265 builds the newest release tagged on either its official Bitbucket
-repository or its GitHub mirror, downloading from Bitbucket when it carries
-that tag and from GitHub otherwise or when the Bitbucket download fails. A
-refresh honors both the completed release and any newer interrupted upgrade
-recorded in `x265.pin`. Reuse requires the workspace's `x265.pc`, merged
-`libx265.a`, and both public headers, `x265.h` and `x265_config.h`. The builder
-checks that the archive exports all three bit-depth APIs for the ABI declared
-by the workspace headers.
+
+Before reusing SRT or x265, the builder links a small C program against the workspace headers, static archive and dependencies reported by `pkg-config --static`. This catches references to compiler libraries that disappeared after a toolchain change. A failed check triggers a rebuild of the affected package and its dependents. The same check must pass before the builder marks the new build complete.
+
+x265 builds the newest release tagged on either its official Bitbucket repository or its GitHub mirror, downloading from Bitbucket when it carries that tag and from GitHub otherwise or when the Bitbucket download fails. A refresh honors both the completed release and any newer interrupted upgrade recorded in `x265.pin`. Reuse requires the workspace's `x265.pc`, merged `libx265.a`, and both public headers, `x265.h` and `x265_config.h`. The builder checks that the archive exports all three bit-depth APIs for the ABI declared by the workspace headers.
+
 The build records the selected release and its commit in
 `x265Version.txt`, because Git archives carry a stale label there, and a
 finished build whose `x265.pc` reports another release is rebuilt once. Until

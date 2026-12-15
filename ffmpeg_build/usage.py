@@ -26,7 +26,7 @@ from typing import TextIO
 
 from .runtime.settings import DEFAULTS
 
-SCRIPT_VERSION = "8.1.13"
+SCRIPT_VERSION = "8.1.14"
 SCRIPT_TITLE = f"FFmpeg Build Script {SCRIPT_VERSION}"
 MENU_PACKAGES = ("textual>=8.2.8",)
 SCRIPT_NAME = "build-ffmpeg.py"
