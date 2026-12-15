@@ -115,16 +115,18 @@ class PackageVersions:
     # -- release indexes -------------------------------------------------
 
     def sdl2(self) -> str | None:
-        listing = self.resolver.fetch_text("https://www.libsdl.org/release/")
-        if listing is None:
-            self.logger.warn("Could not read the SDL2 release list at www.libsdl.org.")
-            return None
-        matches = re.findall(r"SDL2-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz", listing)
-        ordered = version_sort(list(matches), unique=True)
-        if not ordered:
-            self.logger.warn("The SDL release list contained no versioned SDL2 source archives.")
-            return None
-        return ordered[-1]
+        # SDL2 and SDL3 share a repository and the same release tag prefix.
+        version = self.resolver.github_version(
+            "libsdl-org/SDL", "release-", re.compile(r"2\.[0-9]+\.[0-9]+")
+        )
+        if version is not None:
+            return version
+        self.logger.warn("SDL2 release tags unavailable on GitHub. Trying libsdl.org.")
+        # The index also lists detached signatures ending in .tar.gz.sig.
+        return self.resolver.scrape_highest(
+            "https://www.libsdl.org/release/",
+            r"(?<![\w.-])SDL2-(2\.[0-9]+\.[0-9]+)\.tar\.gz(?![\w.-])",
+        )
 
     def lame(self) -> str | None:
         # Require both the release directory and filename to be numeric. The
@@ -370,8 +372,12 @@ def fontconfig_release_archive_url(version: str) -> str:
     return f"https://www.freedesktop.org/software/fontconfig/release/fontconfig-{version}.tar.xz"
 
 
-def sdl2_download_url(version: str) -> str:
-    return f"https://www.libsdl.org/release/SDL2-{version}.tar.gz"
+def sdl2_download_urls(version: str) -> tuple[str, str]:
+    archive = f"SDL2-{version}.tar.gz"
+    return (
+        f"https://github.com/libsdl-org/SDL/releases/download/release-{version}/{archive}",
+        f"https://www.libsdl.org/release/{archive}",
+    )
 
 
 def rav1e_download_url(version: str) -> str:

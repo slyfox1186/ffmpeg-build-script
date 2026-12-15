@@ -700,13 +700,11 @@ rebuilt, whether because its files are missing, a dependency it links was
 rebuilt, or a previous run stopped part-way, keeps its release in
 `<package>.pin` until it completes, so it is rebuilt at that release rather
 than upgraded; `--latest` ignores pins.
-Dependency recipes discover releases from upstream tags or release indexes;
-there are no fixed release-version fallbacks. Git packages select stable release
-tags and verify the checked-out commit, including annotated tags. x264 uses
-upstream's `stable` branch because it does not publish ordinary release tags;
-SDL2 stays within the SDL2 API family. When SDL2 is selected, the GPAC recipe
-passes the directory containing `sdl2-config` to GPAC. GPAC enables SDL output
-when its static link probe succeeds.
+
+Dependency recipes discover releases from upstream tags or release indexes. There are no fixed release-version fallbacks. Git packages select stable release tags and verify the checked-out commit, including annotated tags. x264 uses upstream's `stable` branch because it does not publish ordinary release tags.
+
+For SDL2, the builder looks for the newest `release-2.x.y` tag in [SDL's GitHub repository](https://github.com/libsdl-org/SDL/tags). If it finds no matching tag or cannot reach GitHub, it checks the [SDL release directory](https://www.libsdl.org/release/). Downloads try the GitHub release archive first, then the same SDL2 version from libsdl.org. When SDL2 is selected, the GPAC recipe passes the directory containing `sdl2-config` to GPAC. GPAC enables SDL output when its static link probe succeeds.
+
 The workspace `pkg-config` is pkgconf at its newest release, downloaded as the
 uploaded `.tar.xz` and otherwise as the tag snapshot of the same version. It is
 built with Meson when the release declares Meson's search-path option, and with

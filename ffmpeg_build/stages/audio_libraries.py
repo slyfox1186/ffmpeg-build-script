@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
-from ..runtime.fetchers import find_git_repo, sdl2_download_url
+from ..runtime.fetchers import find_git_repo, sdl2_download_urls
 from .helpers import (
     cmake_ninja_install,
     configure_make_install,
@@ -81,15 +81,15 @@ def install_audio_libraries(context: BuildContext) -> None:
         context.build_done("libsoxr", libsoxr_version)
     context.append_configure_options_if_enabled("libsoxr", "--enable-libsoxr")
 
-    # SDL2 specifically: upstream's main branch is SDL3.
     sdl2_version = context.fetch_version_if_enabled("sdl2", context.versions.sdl2)
     if context.package_enabled("sdl2") and sdl2_version is None:
         raise BuildError(
-            "Failed to detect SDL2 version. Check that the libsdl.org release list is reachable and contains SDL2 source archives."
+            "Failed to detect SDL2 version. Check access to the libsdl-org/SDL release tags "
+            "on GitHub and the source archives at https://www.libsdl.org/release/."
         )
     if context.build("sdl2", sdl2_version):
         assert sdl2_version is not None
-        source = context.download(sdl2_download_url(sdl2_version), f"SDL2-{sdl2_version}.tar.gz")
+        source = context.downloader.download_with_fallback(*sdl2_download_urls(sdl2_version))
         fix_sdl2_alsa_signatures(context, source)
         cmake_ninja_install(
             context,
