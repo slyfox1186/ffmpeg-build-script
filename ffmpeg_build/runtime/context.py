@@ -670,7 +670,7 @@ class BuildContext:
                 self.logger.hint(str(marker))
                 return False
             if self.latest:
-                self._start_package_build(key, version, prior_version)
+                self._start_package_build(key, version)
                 return True
             self.packages_already_built += 1
             self.logger.package_reused(
@@ -688,7 +688,7 @@ class BuildContext:
         self._start_package_build(key, version)
         return True
 
-    def _start_package_build(self, key: str, version: str, prior_version: str = "") -> None:
+    def _start_package_build(self, key: str, version: str) -> None:
         """Announce the package and start its clock.
 
         Split out because three branches of `build` reach this point and the
@@ -708,6 +708,11 @@ class BuildContext:
             if expanded == invalidated:
                 break
             invalidated = expanded
+        # A rebuilt dependency has already moved this package's marker to its pin.
+        prior_version = read_marker_version(self.marker_path(key)) or read_marker_version(
+            self.pin_path(key)
+        )
+        replacing = prior_version if prior_version and prior_version != version else ""
         self.packages.mkdir(parents=True, exist_ok=True)
         write_marker_version(self.pin_path(key), version)
         self.marker_path(key).unlink(missing_ok=True)
@@ -717,7 +722,7 @@ class BuildContext:
         self._package_started = self.logger.elapsed_seconds
         self.package_in_progress = key
         self.package_version = version
-        self.logger.package_start(key, version, prior_version)
+        self.logger.package_start(key, version, replacing)
 
     def build_done(self, key: str, version: str | None) -> None:
         """Publish the marker, but only once the artifact is actually there."""
