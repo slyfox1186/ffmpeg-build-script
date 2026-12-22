@@ -37,7 +37,6 @@ DOWNLOAD_TAG = "[DOWNLOADING]"
 
 # Terminal tag per record level. The log file keeps the level names.
 _TAGS = {
-    "STEP": "[STEP]",
     "OK": "[DONE]",
     "INFO": "[INFO]",
     "NOTICE": "[NOTICE]",
@@ -53,7 +52,6 @@ _TAGS = {
     "ACTION": "[ACTION]",
 }
 _TAG_COLOR = {
-    "STEP": "blue",
     "OK": "green",
     "INFO": "green",
     "NOTICE": "cyan",
@@ -634,15 +632,6 @@ class Logger:
 
     def extracted(self, name: str) -> None:
         self.line("INFO", f"File extracted: '{name}'.")
-
-    def step(self, message: str) -> None:
-        self.line("STEP", message)
-
-    def ok(self, message: str) -> None:
-        self.line("OK", message)
-
-    def skip(self, message: str) -> None:
-        self.line("SKIP", message)
 
     def run(self, arguments: Sequence[str], *, quiet: bool = False) -> None:
         """Group options for display only. The log retains the exact command in execution order."""

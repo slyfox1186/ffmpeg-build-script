@@ -59,7 +59,7 @@ ninja = true  # Fast low-level build executor
 pkgconf = true  # pkg-config dependency resolver (pkgconf; freedesktop.org pkg-config fallback)
 
 # Compression, parsing, allocation, and other foundational libraries
-brotli = false  # Brotli compression; the freetype build here disables its only use
+brotli = false  # Brotli compression; linked into MediaInfo when enabled
 gflags = false  # C++ command-line flag processing; nothing built here links it
 jemalloc = false  # Allocator reachable only via FFmpeg's --custom-allocator, which this build never passes
 libiconv = true  # Character-encoding conversion
@@ -96,7 +96,7 @@ giflib = false  # GIF codec; FFmpeg carries its own and no component here links 
 lcms2 = true  # ICC color management with Little CMS
 libheif = false  # HEIF and AVIF image container library; nothing built here links it
 libhwy = false  # SIMD primitives for JPEG XL, which arrives as the system libjxl-dev package
-libjpeg-turbo = true  # SIMD-accelerated JPEG; gpac probes for -ljpeg and links it
+libjpeg-turbo = true  # SIMD-accelerated JPEG codec library
 libjxl = false  # System libjxl-dev integration; unavailable on Ubuntu 22.04
 libpng = true  # PNG codec; gpac probes for -lpng and links it
 librsvg = true  # SVG rasterization
@@ -189,7 +189,6 @@ xlib = true  # X11 and XCB screen capture
 amf-headers = true  # AMD Advanced Media Framework SDK headers
 libdrm = true  # Userspace Direct Rendering Manager interface
 libplacebo = true  # Vulkan-based GPU scaling and tone mapping
-libshaderc = false  # System libshaderc-dev integration; unavailable on Ubuntu 22.04
 libvpl = true  # oneVPL API for Intel Quick Sync acceleration
 nv-codec-headers = false  # NVIDIA codec SDK headers; requires GPL/non-free mode
 opencl-sdk-git = true  # Khronos OpenCL headers, bindings, loader, and utilities

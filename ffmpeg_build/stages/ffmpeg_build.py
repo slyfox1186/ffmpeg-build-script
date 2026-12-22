@@ -49,6 +49,16 @@ _FILTER_ROW = re.compile(r"^ [.TSC]{2,3} ")
 INSTALL_RECEIPT_NAME = "ffmpeg.installed"
 CONFIGURE_RECEIPT_NAME = "ffmpeg.configured"
 STAGING_PREFIX = ".ffmpeg-install-"
+# In order of preference, with the flags FFmpeg's `probe_glslc` gives each kind.
+_GLSLANG_FLAGS = ("-V", "--target-env", "spirv1.6", "--glsl-version", "460")
+SHADER_COMPILERS = {
+    "glslangValidator": _GLSLANG_FLAGS,
+    "glslang": _GLSLANG_FLAGS,
+    "glslc": ("--target-env=vulkan1.4", "--target-spv=spv1.6", "-std=460"),
+}
+_REQUIRED_SHADER_EXTENSION = re.compile(
+    r"^[ \t]*#[ \t]*extension[ \t]+(\w+)[ \t]*:[ \t]*require\b", re.MULTILINE
+)
 INSTALL_PREFIX = Path("/usr/local")
 INSTALLED_PROGRAMS = ("ffmpeg", "ffprobe", "ffplay")
 # Under the install prefix: the programs a promotion replaced, kept until the
@@ -83,54 +93,6 @@ def ffmpeg_source_archive(version: str) -> tuple[str, str]:
 
 def ffmpeg_marker(version: str) -> str:
     return version if version.startswith("git-") else f"n{version}"
-
-
-# Each `ffbuild/common.mak` line exactly as releases before upstream commit
-# 95799831978b carry it, mapped to that commit's replacement.
-_RESOURCE_DIRECTORY_RACE_FIX = {
-    rb"RUN_GZIP  = $(M)gzip -nc9 $(patsubst $(SRC_PATH)/%,$(SRC_LINK)/%,$<) >$@": (
-        rb"RUN_GZIP  = $(M)mkdir -p $(dir $@) && gzip -nc9 "
-        rb"$(patsubst $(SRC_PATH)/%,$(SRC_LINK)/%,$<) >$@"
-    ),
-    rb"RUN_MINIFY = $(M)sed 's!/\\*.*\\*/!!g' $< | tr '\n' ' ' | tr -s ' ' "
-    rb"| sed 's/^ //; s/ $$//' > $@": (
-        rb"RUN_MINIFY = $(M)mkdir -p $(dir $@) && sed 's!/\\*.*\\*/!!g' $< "
-        rb"| tr '\n' ' ' | tr -s ' ' | sed 's/^ //; s/ $$//' > $@"
-    ),
-}
-
-
-def fix_ffmpeg_resource_directory_race(context: BuildContext, source: Path) -> None:
-    """Create each generated file's directory before the recipe writes into it.
-
-    https://github.com/FFmpeg/FFmpeg/commit/95799831978b3cda47ce51722f8d8a980423e546
-    The gzip and CSS-minify recipes redirect into `$@`, but only the objects
-    built from their output depend on the directory rule. A parallel
-    out-of-tree build can therefore write `fftools/resources/graph.html.gz`
-    before `fftools/resources` exists and fail with "Directory nonexistent".
-    Only a line that is exactly the unfixed text is replaced, so a release
-    containing that commit, or rewriting these rules, is left untouched. Bytes
-    keep every other line, and every line ending, exactly as released. Delete
-    this once every release the builder can select contains the commit.
-    """
-    target = source / "ffbuild/common.mak"
-    if not target.is_file():
-        return
-    lines = target.read_bytes().splitlines(keepends=True)
-    changed = False
-    for index, line in enumerate(lines):
-        content = line.rstrip(b"\r\n")
-        replacement = _RESOURCE_DIRECTORY_RACE_FIX.get(content)
-        if replacement is not None:
-            lines[index] = replacement + line[len(content) :]
-            changed = True
-    if not changed:
-        return
-    target.write_bytes(b"".join(lines))
-    context.logger.info(
-        "Applied upstream FFmpeg commit 9579983 "
-        "(create generated-file directories before writing them)."
-    )
 
 
 def fix_ffmpeg_vulkan_portability(source: Path, logger: Logger) -> None:
@@ -261,45 +223,56 @@ class FFmpegStage:
 
     # -- configure-time feature selection --------------------------------
 
-    def append_shader_options(self, detected: list[str], configure_help: str) -> None:
-        """Select the Vulkan shader integration this FFmpeg release exposes.
+    def _shader_compiler(self, configure_help: str, source_directory: Path) -> str | None:
+        """The host compiler that can build this release's Vulkan shaders.
 
-        FFmpeg 9 replaced runtime libshaderc linking with build-time GLSL
-        compilation, so the source release is inspected rather than guessed at
-        from its version number.
+        FFmpeg's configure only compiles a trivial shader, so a glslang older
+        than the shaders passes it and then fails the build. None, with a
+        warning, when every installed compiler is too old.
         """
-        context = self.context
-        if "--glslc=" in configure_help:
-            for compiler in ("glslangValidator", "glslang", "glslc"):
-                compiler_path = context.runner.which(compiler)
-                if compiler_path is None:
+        if "--glslc=" not in configure_help:
+            raise BuildError(
+                "The selected FFmpeg source does not expose '--glslc'; its Vulkan shader "
+                "integration needs review."
+            )
+        extensions = sorted(
+            {
+                extension
+                for shader in source_directory.glob("lib*/vulkan/*.glsl")
+                for extension in _REQUIRED_SHADER_EXTENSION.findall(
+                    shader.read_text(encoding="utf-8", errors="replace")
+                )
+            }
+        )
+        rejected = []
+        with tempfile.TemporaryDirectory(prefix="ffmpeg-shader-") as directory:
+            probe = Path(directory) / "probe.comp"
+            probe.write_text(
+                "#version 460\n"
+                + "".join(f"#extension {name} : require\n" for name in extensions)
+                + "layout(local_size_x = 1) in;\nvoid main(void) {}\n",
+                encoding="utf-8",
+            )
+            for name, flags in SHADER_COMPILERS.items():
+                compiler = self.context.runner.which(name)
+                if compiler is None:
                     continue
-                self._require(detected, f"--glslc={compiler_path}")
-                # spirv_compiler is internal and is not exported in config.mak.
-                # scale_vulkan depends on it, so this checks the usable
-                # capability instead.
-                context.required_symbols["CONFIG_SCALE_VULKAN_FILTER"] = (
-                    "Vulkan scale filter (build-time shader compilation)"
-                )
-                self.logger.info(
-                    f"Using '{compiler_path}' to compile Vulkan shaders at build time."
-                )
-                return
+                if self.context.runner.probe(
+                    [compiler, *flags, "-o", f"{directory}/probe.spv", str(probe)]
+                ):
+                    self.logger.info(f"Using '{compiler}' to compile Vulkan shaders at build time.")
+                    return compiler
+                rejected.append(f"'{compiler}'")
+        if not rejected:
             raise BuildError(
                 "Vulkan requires a build-time SPIR-V compiler, but neither glslangValidator, "
                 "glslang nor glslc is available. Install the host 'glslang-tools' package and retry."
             )
-        if "--enable-libshaderc" in configure_help:
-            if context.package_enabled("libshaderc") and context.library_exists(
-                "shaderc >= 2019.1"
-            ):
-                self._require(detected, "--enable-libshaderc")
-            return
-        if context.package_enabled("libshaderc"):
-            raise BuildError(
-                "The selected FFmpeg source exposes neither '--glslc' nor "
-                "'--enable-libshaderc'; its Vulkan shader integration needs review."
-            )
+        self.logger.warn(
+            f"Omitting Vulkan and libplacebo: {', '.join(rejected)} cannot compile this FFmpeg "
+            "release's shaders. Install glslang 15.1 or newer to enable them."
+        )
+        return None
 
     def _require(self, target: list[str], *options: str) -> None:
         target.extend(options)
@@ -758,7 +731,7 @@ class FFmpegStage:
         # Detection runs first because the CUDA path contributes include and
         # library directories that have to be inside the --extra-* flags below.
         cuda_cflags, cuda_ldflags = self._detect_options(
-            detected, configure_help.stdout, configure_script
+            detected, configure_help.stdout, configure_script, source_directory
         )
         extra_cflags += cuda_cflags
         extra_ldflags += cuda_ldflags
@@ -801,7 +774,6 @@ class FFmpegStage:
             publish_atomically(source_directory / "FF_VERSION", ffmpeg_version + "\n", mode=0o644)
         else:
             source_directory = context.download(*ffmpeg_source_archive(ffmpeg_version))
-            fix_ffmpeg_resource_directory_race(context, source_directory)
             fix_ffmpeg_vulkan_portability(source_directory, self.logger)
         if planned is None:
             planned = self.plan_configure(source_directory, ffplay_enabled)
@@ -850,7 +822,11 @@ class FFmpegStage:
         context.build_done("ffmpeg", ffmpeg_marker(ffmpeg_version))
 
     def _detect_options(
-        self, detected: list[str], configure_help: str, configure_script: str
+        self,
+        detected: list[str],
+        configure_help: str,
+        configure_script: str,
+        source_directory: Path,
     ) -> tuple[str, str]:
         """Gate every optional integration on both selection and a real probe.
 
@@ -965,14 +941,26 @@ class FFmpegStage:
             ):
                 self._require(detected, "--enable-libdvdread", "--enable-libdvdnav")
 
-        if enabled("vulkan") and self._vulkan_headers_recent():
-            self._require(detected, "--enable-vulkan")
-            self.append_shader_options(detected, configure_help)
+        if enabled("vulkan") and not self._vulkan_headers_recent():
+            self.logger.warn(
+                "Omitting Vulkan and libplacebo: the Vulkan headers are older than 1.3.277. "
+                "Enable 'packages.vulkan-headers-git' to build current headers."
+            )
+        elif (
+            enabled("vulkan")
+            and (compiler := self._shader_compiler(configure_help, source_directory)) is not None
+        ):
+            self._require(detected, "--enable-vulkan", f"--glslc={compiler}")
+            # spirv_compiler is internal and is not exported in config.mak.
+            # scale_vulkan depends on it, so this checks the usable
+            # capability instead.
+            context.required_symbols["CONFIG_SCALE_VULKAN_FILTER"] = (
+                "Vulkan scale filter (build-time shader compilation)"
+            )
             if (
                 enabled("libplacebo")
                 and context.library_exists("libplacebo")
                 and self._meets_release_floor("libplacebo", "--enable-libplacebo", configure_script)
-                and self._libplacebo_has_alpha_none()
             ):
                 self._require(detected, "--enable-libplacebo")
 
@@ -991,22 +979,6 @@ class FFmpegStage:
             "#error vulkan headers too old\n"
             "#endif\n",
             [f"-I{self.context.workspace}/include"],
-        )
-
-    def _libplacebo_has_alpha_none(self) -> bool:
-        """Feature-test PL_ALPHA_NONE rather than trusting a version number.
-
-        FFmpeg 8.x's configure floor, libplacebo >= 5.229.0, is too low: distro
-        libplacebo 6.x passes it and then fails to compile, because the enum
-        arrived in 7.x. FFmpeg 9.0 raised the floor past that, so this matters
-        only when an older pinned release is rebuilt.
-        """
-        completed = self.context.runner.capture(["pkg-config", "--cflags", "libplacebo"])
-        if completed.returncode != 0:
-            return False
-        return self.context.compile_probe(
-            "#include <libplacebo/colorspace.h>\nint chk(void){ return (int) PL_ALPHA_NONE; }\n",
-            completed.stdout.split(),
         )
 
     def _detect_nvidia_options(self, detected: list[str]) -> tuple[str, str]:

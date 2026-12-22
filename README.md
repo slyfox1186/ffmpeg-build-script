@@ -52,6 +52,25 @@ Build output starts with the version banner, including when the launcher
 needs to select Python or the builder adopts an existing workspace. The
 banner also appears first in the new build log.
 
+## Changes in 8.1.17
+
+Vulkan and libplacebo are left out, with a warning, when the installed
+`glslang-tools` is too old to compile FFmpeg's shaders, as on Ubuntu 22.04 and
+Debian 12. The build previously failed there. A warning also names
+`vulkan-headers-git` when the Vulkan headers are too old.
+
+Hosts with the JACK2 libraries keep them. The builder installs
+`libjack-jackd2-dev` there instead of `libjack-dev`, which would have removed
+the JACK2 server.
+
+A command that asks for input now fails at once instead of stopping the build
+indefinitely. A second Ctrl+C no longer interrupts the removal of partial
+clones, and the next build removes downloads left by a killed one.
+
+Updating zlib or Brotli rebuilds MediaInfo, which links both statically. The
+`libshaderc` selection is retired because FFmpeg no longer uses it. Existing
+files that list it are accepted with a warning.
+
 ## Changes in 8.1.6
 
 The builder uses bold cyan `[NOTICE]` for important decisions such as enabling
@@ -344,8 +363,9 @@ To stop using an existing environment, remove it; the launcher then uses a
 compatible system Python. The menu needs an interactive
 terminal and Textual 8.2.8 or newer. Existing environments can install the menu
 dependency with `~/miniconda3/envs/install-ffmpeg/bin/python -m pip install -e '.[menu]'`
-from this checkout. A missing dependency produces an installation command for
-the selected interpreter; ordinary builds do not import or require Textual.
+from this checkout. A missing dependency produces the installation commands for
+the selected interpreter, using a virtual environment in `.venv` when the
+distribution manages its Python packages; ordinary builds do not import or require Textual.
 
 Run the script as a normal user with working `sudo` access. Do not run the
 entire script as root. The build also requires an internet connection and enough
@@ -546,6 +566,8 @@ memory, parallel jobs, compiler and package selection.
   number and ignored, so the file cannot change variables such as `PATH`.
 - Values are checked exactly as if they had been exported; an invalid one stops
   the build before anything is installed. An unreadable `.env` stops the run.
+  `BYPASS_CACHE_DELETE` is the exception: an invalid value is reported and
+  treated as false.
 
 ## Interactive menu
 
@@ -565,7 +587,7 @@ Space or Enter; radio markers show the active compiler. A horizontal divider
 separates Compilers from the package categories. In the wide view, Compilers
 stays visible while the package categories scroll below it.
 
-All 125 packages are grouped into 15 types. The Textual interface provides
+All 124 packages are grouped into 15 types. The Textual interface provides
 scrolling lists, compiler radio buttons, GPL/latest switches, mouse selection,
 search, and visible keyboard focus. Large terminals show categories and options
 side by side. Narrow or short terminals show one pane at a time, with the same
@@ -616,7 +638,7 @@ activates it. Tab and Shift+Tab also move between controls.
 
 The Import button or `i` opens a file-path dialog with the same keyboard controls.
 Import replaces all package selections and persistent build settings (compiler,
-GPL/non-free and latest), then saves to the current autosave destination. Omitted
+CPU target, GPL/non-free and latest), then saves to the current autosave destination. Omitted
 packages are disabled, just as with `--config`. Session-only launch settings stay
 in place. Import validates the complete file before applying anything; read or
 validation errors leave the current configuration untouched, and a failed autosave
@@ -883,10 +905,9 @@ FFmpeg installation or configuration receipts, a staged FFmpeg install,
 or installed workspace contents remain. An archive-only cache can initialize
 a new context. Duplicate fields in a context record also prevent reuse.
 
-The portable template leaves `libjxl` and `libshaderc` disabled because the
-required `libjxl-dev` and `libshaderc-dev` packages are absent from Ubuntu
-22.04's official repositories. They can be enabled on supported releases where
-APT provides those development packages; an explicit selection fails clearly
+The portable template leaves `libjxl` disabled because the required
+`libjxl-dev` package is absent from Ubuntu 22.04's official repositories. It can
+be enabled on supported releases where APT provides that package; an explicit selection fails clearly
 instead of silently omitting an unavailable dependency. The system `libzix-dev`
 package is similarly absent from Ubuntu 22.04 and Debian 12; keep the `zix`
 source build enabled on those releases.
@@ -894,14 +915,13 @@ source build enabled on those releases.
 The template also disables `avif`, `brotli`, `c-ares`, `freeglut`, `gflags`,
 `giflib`, `jemalloc`, `libheif`, `libhwy`, `libsndfile`, `libtiff`, and
 `pcre2`. FFmpeg has no configure option for any of them (its AVIF support is
-native), and every component built here that could consume one is configured
-with that consumer switched off, so they cost build time and produce nothing
-linkable. `jemalloc` is the partial exception: FFmpeg accepts
+native), so they add build time without changing FFmpeg. MediaInfo links
+`brotli` when it is enabled. `jemalloc` is the partial exception: FFmpeg accepts
 `--custom-allocator=jemalloc`, which this script does not pass. Set any of
 these keys back to `true` to restore the source build. A build without a
-config file still selects every package. `libpng` and
-`libjpeg-turbo` stay enabled because GPAC probes for `-lpng` and `-ljpeg` and
-links whichever copies the workspace provides.
+config file still selects every package. `libpng` stays enabled because GPAC
+links it. `libjpeg-turbo` stays enabled because the static metadata of system
+libraries such as Tesseract's Leptonica adds `-ljpeg` to FFmpeg's link.
 
 Because an omitted key is disabled and an unknown key is a fatal error, these
 keys remain supported rather than removed, so configs that list them keep

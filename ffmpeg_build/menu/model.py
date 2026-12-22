@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import registry
-from ..config import BuildSettings, Selection
+from ..config import BuildSettings, Selection, default_states
 from ..registry import Gate, Package
 from ..runtime.errors import BuildError, UsageError
 from ..runtime.settings import DEFAULTS, MAX_PROCESS_INTEGER, parse_integer
@@ -118,9 +118,7 @@ class MenuModel:
         elif name == "none":
             self.states = {key: False for key in registry.PACKAGE_NAMES}
         elif name == "template":
-            self.states = {
-                package.key: package.default_enabled for package in registry.PACKAGES.values()
-            }
+            self.states = default_states()
         elif name == "minimal":
             tools = {tool.key for tool in registry.GROUPS[0].packages}
             self.states = {
@@ -151,13 +149,8 @@ class MenuModel:
     def issues(self) -> list[Issue]:
         """Every unmet requirement for the current selection."""
         found: list[Issue] = []
-        gpl_openssl = self.gpl and self.enabled("openssl")
         for rule in registry.REQUIREMENTS:
-            if rule.condition == "gpl-openssl" and not gpl_openssl:
-                continue
-            if rule.condition == "not-gpl-openssl" and gpl_openssl:
-                continue
-            if rule.condition == "gpl" and not self.gpl:
+            if not rule.applies(gpl=self.gpl, openssl=self.enabled("openssl")):
                 continue
             if not self.enabled(rule.package) or self.enabled(rule.needs):
                 continue
@@ -182,12 +175,8 @@ class MenuModel:
         while pending:
             current = pending.pop()
             for rule in registry.requirements_for(current):
-                gpl_openssl = self.gpl and (self.enabled("openssl") or "openssl" in seen)
-                if rule.condition == "gpl-openssl" and not gpl_openssl:
-                    continue
-                if rule.condition == "not-gpl-openssl" and gpl_openssl:
-                    continue
-                if rule.condition == "gpl" and not self.gpl:
+                openssl = self.enabled("openssl") or "openssl" in seen
+                if not rule.applies(gpl=self.gpl, openssl=openssl):
                     continue
                 if rule.needs in seen:
                     continue
@@ -207,18 +196,12 @@ class MenuModel:
         changed: list[str] = []
         # Repeat until stable: enabling one package can introduce requirements
         # of its own.
-        while True:
-            outstanding = self.issues()
-            if not outstanding:
-                return changed
-            progressed = False
+        while outstanding := self.issues():
             for issue in outstanding:
                 if not self.enabled(issue.needs):
                     self.states[issue.needs] = True
                     changed.append(issue.needs)
-                    progressed = True
-            if not progressed:
-                return changed
+        return changed
 
     # -- output ----------------------------------------------------------
 

@@ -379,8 +379,12 @@ class MenuApp(App[MenuResult]):
             self.query_one("#latest", Switch).value = self.model.settings.latest
         pane = self.query_one(CompilerPane)
         pane.compiler = self.model.settings.compiler
-        pressed = self.query_one("#compiler-options", RadioSet).pressed_button
+        choices = self.query_one("#compiler-options", RadioSet)
+        pressed = choices.pressed_button
         if pressed is not None and pressed.id != pane.compiler:
+            # Rebuilding the pane removes the focused radio buttons.
+            if self.screen_stack[0].focused is choices:
+                self.action_categories()
             pane.refresh(recompose=True)
         self.query_one(
             "#compiler-category", Button
@@ -442,7 +446,11 @@ class MenuApp(App[MenuResult]):
             self._show_category()
 
     @on(OptionList.OptionSelected, "#categories")
-    def category_selected(self) -> None:
+    def category_selected(self, event: OptionList.OptionSelected) -> None:
+        # Selecting the row that is already highlighted posts no highlight event.
+        if event.option_id is not None and self.group_index != int(event.option_id):
+            self.group_index = int(event.option_id)
+            self._show_category()
         self.action_options()
 
     @on(Button.Pressed, "#compiler-category")
@@ -486,6 +494,10 @@ class MenuApp(App[MenuResult]):
         self._refresh_categories()
         if self.group_index not in self.visible_groups:
             self.group_index = self.visible_groups[0] if self.visible_groups else 0
+            with self.prevent(OptionList.OptionHighlighted):
+                self.query_one("#categories", OptionList).highlighted = (
+                    0 if self.visible_groups else None
+                )
         self._show_category()
 
     @on(Input.Submitted, "#search")
@@ -564,6 +576,7 @@ class MenuApp(App[MenuResult]):
     def _set_category(self, enabled: bool) -> None:
         if self.group_index is None:
             self.session.message = "Choose exactly one compiler with Enter or Space."
+            self.session.failed = False
             self._refresh_state()
             return
         group = registry.GROUPS[self.group_index]

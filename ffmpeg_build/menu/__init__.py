@@ -7,13 +7,14 @@ import shlex
 import signal
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 from types import FrameType
 
 from ..config import BuildSettings, default_states
 from ..runtime.errors import BuildError, SignalStop
 from ..runtime.logging import Logger
-from ..usage import MENU_PACKAGES
+from ..usage import MENU_PACKAGES, SCRIPT_NAME
 from .model import LaunchSettings, MenuModel
 from .session import MenuResult
 
@@ -38,6 +39,25 @@ def _clear_terminal() -> bool:
     return True
 
 
+def _install_commands() -> list[list[str]]:
+    """The commands that make Textual available to this interpreter.
+
+    Distributions mark their Python as externally managed (PEP 668), and pip
+    refuses to install into it, so Textual then needs a virtual environment.
+    """
+    managed = Path(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED")
+    if sys.prefix == sys.base_prefix and managed.is_file():
+        repository = Path(__file__).resolve().parents[2]
+        environment = repository / ".venv"
+        python = str(environment / "bin/python")
+        return [
+            [sys.executable, "-m", "venv", str(environment)],
+            [python, "-m", "pip", "install", *MENU_PACKAGES],
+            [python, str(repository / SCRIPT_NAME), "--menu"],
+        ]
+    return [[sys.executable, "-m", "pip", "install", *MENU_PACKAGES]]
+
+
 def run_menu(
     states: dict[str, bool] | None,
     settings: BuildSettings,
@@ -49,8 +69,10 @@ def run_menu(
             "The interactive menu needs a terminal. Edit a TOML file and pass it with '--config' instead."
         )
     if importlib.util.find_spec("textual") is None:
-        command = shlex.join([sys.executable, "-m", "pip", "install", *MENU_PACKAGES])
-        raise RuntimeError(f"The interactive menu requires Textual. Install it using:\n  {command}")
+        raise RuntimeError(
+            "The interactive menu requires Textual. Install it using:\n  "
+            + "\n  ".join(shlex.join(command) for command in _install_commands())
+        )
     from .app import MenuApp
 
     application = MenuApp(

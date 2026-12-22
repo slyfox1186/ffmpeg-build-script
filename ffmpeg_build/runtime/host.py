@@ -87,7 +87,6 @@ ISA_EXTENSION_FLAGS = frozenset(
         "pku",
         "pni",
         "popcnt",
-        "prefetchw",
         "rdpid",
         "rdrand",
         "rdseed",

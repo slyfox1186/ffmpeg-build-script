@@ -67,3 +67,23 @@ Thumbs.db
 .vscode/
 *.sw?
 *~
+
+# Local project notes and handoffs at any depth
+JEFF_*.md
+*.local.md
+PLAN.md
+NEXT_STEPS.md
+SESSION_*.md
+CC_LEFT_OFF.md
+PICK_UP_WHERE_I_LEFT_OFF.md
+HANDOFF.md
+HANDOFF_*.md
+*_HANDOFF.md
+.session-handoffs/
+
+# Local project instructions
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+CODEX.md
+GEMINI.md

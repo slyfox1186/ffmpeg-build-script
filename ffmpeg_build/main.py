@@ -22,7 +22,7 @@ from .config import CLEANUP_COMMAND, BuildSettings, Selection, load_config
 from .runtime.build_lock import take_over_build_lock, track_build_workers
 from .runtime.context import BuildContext
 from .runtime.errors import REPOSITORY_URL, BuildError, SignalStop, UsageError, failure_details
-from .runtime.exec import Runner, base_environment, notify_failure
+from .runtime.exec import Runner, base_environment, defer_cancellation, notify_failure
 from .runtime.host import (
     cgroup_cpu_limit,
     format_gib,
@@ -79,7 +79,7 @@ from .stages.ffmpeg_build import (
 from .stages.hardware import HardwareDetection
 from .stages.program_path import apply_program_path
 from .stages.system_setup import SystemSetup
-from .usage import build_requested, metadata_response
+from .usage import build_requested
 
 _POSITIVE_INTEGER_SETTINGS = (
     "DOWNLOAD_CONNECT_TIMEOUT",
@@ -216,14 +216,10 @@ def validate_package_selection(context: BuildContext) -> None:
     satisfied either by the source build or by a system development package.
     """
     issues: list[str] = []
-    gpl_openssl = context.nonfree_and_gpl and context.package_enabled("openssl")
-
     for rule in registry.SELECTION_REQUIREMENTS:
-        if rule.condition == "gpl-openssl" and not gpl_openssl:
-            continue
-        if rule.condition == "not-gpl-openssl" and gpl_openssl:
-            continue
-        if rule.condition == "gpl" and not context.nonfree_and_gpl:
+        if not rule.applies(
+            gpl=context.nonfree_and_gpl, openssl=context.package_enabled("openssl")
+        ):
             continue
         if not context.package_enabled(rule.package):
             continue
@@ -388,6 +384,25 @@ class Orchestrator:
         packages.mkdir(parents=True, exist_ok=True)
         workspace.mkdir(parents=True, exist_ok=True)
         log_file.touch(exist_ok=True)
+        self._remove_stranded_temporaries(packages)
+
+    def _remove_stranded_temporaries(self, packages: Path) -> None:
+        """Remove what a killed build was downloading, cloning or extracting.
+
+        A takeover kills the other build outright, so its own cleanup never
+        runs. A staging directory holding the source it was about to replace
+        may be the only copy left and is kept.
+        """
+        for pattern in (".clone-*", ".extract.*", ".*.part.*"):
+            for entry in packages.glob(pattern):
+                if any(
+                    (entry / name).exists() for name in (".previous-checkout", ".previous-source")
+                ):
+                    continue
+                try:
+                    safe_remove_tree(entry, packages)
+                except BuildError as error:
+                    self.logger.warn(f"Could not remove an interrupted download: {error}")
 
     def configure_toolchain(self, context: BuildContext) -> None:
         environment = context.env
@@ -1051,11 +1066,6 @@ class Orchestrator:
         self.logger.info(f"Parallel jobs: {context.build_threads} ({context.jobs_reason}).")
 
     def run(self) -> int:
-        metadata = metadata_response(self.argv, color_enabled(sys.stdout))
-        if metadata is not None:
-            sys.stdout.write(metadata)
-            return 0
-
         # Checked here, not inside run_build: --cleanup is dispatched without
         # ever reaching it, and it is the one destructive action in the project.
         if os.geteuid() == 0:
@@ -1228,7 +1238,9 @@ def main(argv: list[str], *, startup: tuple[dict[str, str], list[str]] | None = 
             raise
         return 1
     finally:
-        orchestrator.teardown()
+        # A second Ctrl+C must not stop the removal of a partial clone.
+        with defer_cancellation():
+            orchestrator.teardown()
 
 
 def _report_failure(orchestrator: Orchestrator, error: Exception) -> None:

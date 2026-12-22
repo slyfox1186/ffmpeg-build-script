@@ -18,9 +18,9 @@ from .errors import BuildError
 from .exec import Runner, command_status, probe_detail
 from .logging import Logger
 from .paths import safe_remove_tree
+from .versions import is_full_commit
 
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
-_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 
 CLONE_MODES = ("shallow", "recurse", "pinned", "pinned-recurse", "cached")
 
@@ -67,7 +67,7 @@ class GitCloner:
             return None
         # Git prints the verified local .git directory or gitfile target, then the commit.
         commit = completed.stdout.rstrip("\n").rsplit("\n", 1)[-1]
-        return commit if _COMMIT.fullmatch(commit) else None
+        return commit if is_full_commit(commit) else None
 
     def recursive_checkout_ready(self, source: Path) -> bool:
         """Require the recorded submodule commits and intact tracked sources."""
@@ -167,7 +167,7 @@ class GitCloner:
             "--quiet",
         ]
         if mode == "cached":
-            if expected_commit is None or not _COMMIT.fullmatch(expected_commit):
+            if expected_commit is None or not is_full_commit(expected_commit):
                 raise BuildError("Restoring cached Git source requires a full commit ID.")
             arguments += ["--no-local", "--depth", "1"]
             self.logger.info(
@@ -181,7 +181,7 @@ class GitCloner:
             if (
                 reference is not None
                 or expected_commit is None
-                or not _COMMIT.fullmatch(expected_commit)
+                or not is_full_commit(expected_commit)
             ):
                 raise BuildError("A pinned clone requires a full commit ID and no branch or tag.")
             # A recorded commit can predate every current branch tip.

@@ -112,7 +112,7 @@ GROUPS: tuple[Group, ...] = (
         (
             Package(
                 "brotli",
-                "Brotli compression; the freetype build here disables its only use",
+                "Brotli compression; linked into MediaInfo when enabled",
                 default_enabled=False,
             ),
             Package(
@@ -286,7 +286,7 @@ GROUPS: tuple[Group, ...] = (
                 "SIMD primitives for JPEG XL, which arrives as the system libjxl-dev package",
                 default_enabled=False,
             ),
-            Package("libjpeg-turbo", "SIMD-accelerated JPEG; gpac probes for -ljpeg and links it"),
+            Package("libjpeg-turbo", "SIMD-accelerated JPEG codec library"),
             Package(
                 "libjxl",
                 "System libjxl-dev integration; unavailable on Ubuntu 22.04",
@@ -741,14 +741,6 @@ GROUPS: tuple[Group, ...] = (
                 ffmpeg_flags=("--enable-libplacebo",),
             ),
             Package(
-                "libshaderc",
-                "System libshaderc-dev integration; unavailable on Ubuntu 22.04",
-                default_enabled=False,
-                kind=SYSTEM,
-                apt_packages=("libshaderc-dev",),
-                ffmpeg_flags=("--enable-libshaderc",),
-            ),
-            Package(
                 "libvpl",
                 "oneVPL API for Intel Quick Sync acceleration",
                 kind=SYSTEM,
@@ -827,6 +819,17 @@ class Requirement:
     """`gpl-openssl` is GPL mode with OpenSSL selected, `not-gpl-openssl` the
     GnuTLS stack's window, and `gpl` any GPL mode."""
 
+    def applies(self, *, gpl: bool, openssl: bool) -> bool:
+        match self.condition:
+            case "always":
+                return True
+            case "gpl":
+                return gpl
+            case "gpl-openssl":
+                return gpl and openssl
+            case "not-gpl-openssl":
+                return not (gpl and openssl)
+
     def message(self) -> str:
         text = f"'packages.{self.package}=true' requires 'packages.{self.needs}=true'"
         return f"{text} or {self.alternative}" if self.alternative else text
@@ -890,11 +893,12 @@ LINKED_WHEN_ENABLED: tuple[tuple[str, str], ...] = (
     ("gpac-git", "freetype"),
     ("gpac-git", "libjpeg-turbo"),
     ("gpac-git", "libpng"),
-    ("gpac-git", "sdl2"),
     ("libpng", "zlib"),
     ("libmysofa", "zlib"),
     ("libtiff", "libzstd"),
     ("libtiff", "zlib"),
+    ("mediainfo-lib", "brotli"),
+    ("mediainfo-lib", "zlib"),
     ("sdl2", "libiconv"),
 )
 
@@ -908,7 +912,7 @@ SELECTION_REQUIREMENTS = tuple(
     requirement for requirement in REQUIREMENTS if requirement.pkgconf_module is not None
 )
 
-RETIRED_PACKAGES = frozenset({"opengl", "yasm"})
+RETIRED_PACKAGES = frozenset({"libshaderc", "opengl", "yasm"})
 
 # The one historical key whose name did not match its build marker, so setting
 # it never actually disabled anything.
@@ -925,14 +929,6 @@ PACKAGE_NAMES: tuple[str, ...] = tuple(PACKAGES)
 def canonical_key(key: str) -> str:
     """Map a deprecated key onto the name the build actually uses."""
     return KEY_ALIASES.get(key, key)
-
-
-def is_supported(key: str) -> bool:
-    return canonical_key(key) in PACKAGES
-
-
-def get(key: str) -> Package:
-    return PACKAGES[canonical_key(key)]
 
 
 def requirements_for(package: str) -> tuple[Requirement, ...]:

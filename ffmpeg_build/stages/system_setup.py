@@ -123,6 +123,12 @@ class HostPackages:
         self.add(*names)
         self.required.update(names)
 
+    def replace(self, old: str, new: str) -> None:
+        self.names = [new if name == old else name for name in self.names]
+        if old in self.required:
+            self.required.remove(old)
+            self.required.add(new)
+
 
 def release_unavailable_packages(operating_system: str, codename: str) -> tuple[str, ...]:
     """Packages archive-verified as absent on a specific release.
@@ -132,7 +138,7 @@ def release_unavailable_packages(operating_system: str, codename: str) -> tuple[
     Keep this in sync with the archives when supported releases change.
     """
     if (operating_system, codename) == ("Ubuntu", "jammy"):
-        return ("libjxl-dev", "libshaderc-dev", "libzix-dev")
+        return ("libjxl-dev", "libzix-dev")
     if (operating_system, codename) == ("Debian", "bookworm"):
         return ("libzix-dev",)
     return ()
@@ -142,7 +148,6 @@ def release_absence_guidance(package_name: str) -> str:
     return {
         "libzix-dev": "Enable the 'zix' source build instead of the system package.",
         "libjxl-dev": "Disable the 'libjxl' selection on this release.",
-        "libshaderc-dev": "Disable the 'libshaderc' selection on this release.",
     }.get(package_name, "")
 
 
@@ -200,6 +205,10 @@ class SystemSetup:
         absent_here = set(
             release_unavailable_packages(context.operating_system, context.release_codename)
         )
+        # JACK1's libjack-dev conflicts with the JACK2 libraries, so installing it
+        # would remove a JACK2 server. JACK2's own package provides the same API.
+        if "libjack-dev" in request.names and self.apt_package_installed("libjack-jackd2-0"):
+            request.replace("libjack-dev", "libjack-jackd2-dev")
         pending = [name for name in request.names if not self.apt_package_installed(name)]
         if not pending:
             self.logger.info("No host packages require installation.")
@@ -401,7 +410,7 @@ class SystemSetup:
 
         # The remaining selections pull different package sets depending on
         # what else is enabled, so they stay written out.
-        if enabled("xlib") or enabled("freeglut") or enabled("sdl2") or enabled("gpac-git"):
+        if enabled("xlib") or enabled("freeglut") or enabled("sdl2"):
             request.add("libx11-dev")
         if enabled("xlib"):
             xlib_packages = (

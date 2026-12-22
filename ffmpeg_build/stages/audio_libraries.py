@@ -123,10 +123,7 @@ def install_audio_libraries(context: BuildContext) -> None:
         configure_make_install(
             context,
             source,
-            *[
-                f"--disable-{feature}"
-                for feature in ("alsa", "full-suite", "shared", "sndio", "sqlite")
-            ],
+            *[f"--disable-{feature}" for feature in ("alsa", "full-suite", "shared", "sqlite")],
             "--enable-static",
             "--with-pic",
         )
@@ -271,8 +268,7 @@ def install_audio_libraries(context: BuildContext) -> None:
             source,
             # FFmpeg uses the encoder and supplies its own MP3 decoder. LAME's
             # optional decoder otherwise adds an external mpg123 link dependency.
-            *[f"--disable-{feature}" for feature in ("gtktest", "shared", "frontend", "decoder")],
-            "--enable-nasm",
+            *[f"--disable-{feature}" for feature in ("shared", "frontend", "decoder")],
             *iconv_options,
         )
         context.build_done("liblame", lame_version)
@@ -314,7 +310,6 @@ def install_audio_libraries(context: BuildContext) -> None:
                     "doc",
                     "examples",
                     "oggtest",
-                    "sdltest",
                     "shared",
                     "spec",
                     "vorbistest",

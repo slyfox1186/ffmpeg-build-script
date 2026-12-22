@@ -68,6 +68,11 @@ BUILD_CONTEXT_CHANGE_LIMIT = 10
 _MARKER_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
+def is_valid_version(version: str) -> bool:
+    """Match the marker grammar: a leading alphanumeric, then `A-Za-z0-9._+-`."""
+    return _MARKER_VERSION.fullmatch(version) is not None
+
+
 def publish_atomically(target: Path, content: str, *, mode: int = 0o600) -> None:
     """Write a file through a temporary in the same directory, then rename.
 
@@ -106,7 +111,7 @@ def read_marker_version(marker_file: Path) -> str | None:
     if len(lines) != 1:
         return None
     version = lines[0].strip()
-    return version if _MARKER_VERSION.match(version) else None
+    return version if is_valid_version(version) else None
 
 
 def write_marker_version(marker_file: Path, version: str) -> None:

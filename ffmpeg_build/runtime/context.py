@@ -25,12 +25,10 @@ from .host import HostCpu, HostMemory
 from .logging import Logger, format_duration
 from .paths import canonicalize, path_is_within, safe_remove_tree
 from .settings import integer_setting
-from .state import read_marker_version, write_marker_version
+from .state import is_valid_version, read_marker_version, write_marker_version
 from .versions import VersionResolver, is_full_commit
 
 _Version = TypeVar("_Version")
-
-_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
 class BuildContext:
@@ -801,8 +799,3 @@ class BuildContext:
 
     def download(self, url: str, filename: str | None = None) -> Path:
         return self.downloader.download(url, filename)
-
-
-def is_valid_version(version: str) -> bool:
-    """Match the marker grammar: a leading alphanumeric, then `A-Za-z0-9._+-`."""
-    return bool(_VERSION_PATTERN.fullmatch(version))
