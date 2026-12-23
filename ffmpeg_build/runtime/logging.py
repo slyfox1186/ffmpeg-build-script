@@ -447,7 +447,8 @@ class Logger:
         lead = self._tag("CONFIGURE") if grouped else ("$", "dim", False)
         self._emit(lead, _spaced(parts), indent=COMMAND_INDENT)
 
-    def _show_command(self, words: list[str], arguments: Sequence[str]) -> None:
+    def _show_command(self, arguments: Sequence[str]) -> None:
+        words = [shellquote.display(word) for word in arguments]
         width = self._width(self._out)
         tool = Path(words[0]).name if words else ""
         if not width:
@@ -469,7 +470,11 @@ class Logger:
         switches: list[str] = []
         flags: list[tuple[str, str]] = []
         for index, word in enumerate(words[start:], start):
-            key, equals, value = word.partition("=")
+            # A value has a row of its own, so its spaces need no quoting.
+            argument = arguments[index]
+            key, equals, value = (argument if argument.isprintable() else word).partition("=")
+            if equals and not value.strip():
+                value = shellquote.display(value)
             if equals and key in (
                 "--extra-cflags",
                 "--extra-cxxflags",
@@ -477,8 +482,7 @@ class Logger:
                 "--extra-libs",
                 "--nvccflags",
             ):
-                raw = arguments[index].partition("=")[2]
-                flags.append((key, raw if raw.strip() and raw.isprintable() else value or "''"))
+                flags.append((key, value))
             elif tool == "cmake" and not (equals and key.startswith("-D")):
                 head.append(word)
             elif not equals:
@@ -486,9 +490,9 @@ class Logger:
             elif (tool == "cmake" and key.startswith("-DCMAKE_")) or (
                 tool == "meson" and key.startswith("--")
             ):
-                settings.append((key, value or "''"))
+                settings.append((key, value))
             else:
-                options.append((key, value or "''"))
+                options.append((key, value))
 
         if not (options or settings or flags or switches):
             self._echo(words)
@@ -635,10 +639,9 @@ class Logger:
 
     def run(self, arguments: Sequence[str], *, quiet: bool = False) -> None:
         """Group options for display only. The log retains the exact command in execution order."""
-        words = [shellquote.quote(word) for word in arguments]
         if not quiet or self.debug_enabled:
-            self._show_command(words, arguments)
-        self._record("RUN", " ".join(words))
+            self._show_command(arguments)
+        self._record("RUN", shellquote.join(list(arguments)))
 
     def time(self, message: str, *, quiet: bool = False) -> None:
         if quiet and not self.debug_enabled:

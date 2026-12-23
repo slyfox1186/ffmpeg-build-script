@@ -52,6 +52,15 @@ Build output starts with the version banner, including when the launcher
 needs to select Python or the builder adopts an existing workspace. The
 banner also appears first in the new build log.
 
+## Changes in 8.1.19
+
+FFmpeg's configure no longer stops with `libplacebo >= 7.351.0 not found`. The
+8.1.18 build listed the glslang libraries in a form that configure reorders. A
+libplacebo that 8.1.18 already built is repaired without being rebuilt.
+
+The terminal shows compiler flags and other values with spaces as they are,
+without a backslash before each space. The build log keeps the escaped command.
+
 ## Changes in 8.1.18
 
 The builder compiles glslang and libplacebo from source, so FFmpeg's Vulkan

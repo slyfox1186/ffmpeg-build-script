@@ -13,6 +13,8 @@ the record is written.
 
 from __future__ import annotations
 
+import shlex
+
 # Printable characters Bash prefixes with a backslash. Everything else in the
 # printable ASCII range, including `% + - . / : = @ _`, is emitted verbatim.
 _BACKSLASH_ESCAPED = frozenset(" !\"$&'()*,;<>?[\\]^`{|}")
@@ -78,6 +80,15 @@ def quote(value: str) -> str:
 def join(arguments: list[str] | tuple[str, ...]) -> str:
     """Render an argument list the way the build logs a command."""
     return " ".join(quote(argument) for argument in arguments)
+
+
+def display(argument: str) -> str:
+    """One command word for the terminal, in quotes only when the shell needs them.
+
+    Still safe to copy into a shell, but without `quote`'s backslash before
+    every space. Control characters keep the escaped form.
+    """
+    return shlex.quote(argument) if argument.isprintable() else quote(argument)
 
 
 def unquote(value: str) -> str:

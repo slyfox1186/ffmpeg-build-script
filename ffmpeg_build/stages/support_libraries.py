@@ -22,6 +22,7 @@ from .helpers import (
     ensure_autotools,
     meson_ninja_install,
     pkgconfig_add_private_lib,
+    pkgconfig_name_archives,
     pre_c23_cflags,
 )
 
@@ -751,6 +752,9 @@ def _install_libplacebo(context: BuildContext) -> None:
         "https://code.videolan.org/videolan/libplacebo.git", "libplacebo", "recurse"
     )
     if commit is None:
+        # Also repairs the metadata of a build made before this rewrite existed.
+        if context.package_enabled("libplacebo"):
+            pkgconfig_name_archives(context, "libplacebo")
         return
     workspace = context.workspace
     source = context.packages / "libplacebo"
@@ -774,4 +778,5 @@ def _install_libplacebo(context: BuildContext) -> None:
     )
     # glslang is C++, which the generated .pc does not say.
     pkgconfig_add_private_lib(context, "libplacebo", "-lstdc++")
+    pkgconfig_name_archives(context, "libplacebo")
     context.build_done("libplacebo", commit)

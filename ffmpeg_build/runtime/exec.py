@@ -578,7 +578,7 @@ class Runner:
         stdin_text: str | None = None,
     ) -> None:
         """Run a command and abort the build if it fails."""
-        command_display = shellquote.join(list(arguments))
+        command_display = " ".join(map(shellquote.display, arguments))
         exit_code = self.run_logged(
             arguments, cwd=cwd, env_overrides=env_overrides, stdin_text=stdin_text
         )

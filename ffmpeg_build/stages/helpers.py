@@ -12,8 +12,10 @@ from ..runtime.context import BuildContext
 from ..runtime.errors import BuildError
 from ..runtime.exec import probe_detail, transfer_failure
 from ..runtime.paths import safe_remove_tree
+from ..runtime.state import publish_atomically
 
 _PC_NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
+_ARCHIVE = re.compile(r"(?P<directory>/.+)/lib(?P<name>[^/]+)\.a")
 _LINKER_FLAG = re.compile(r"^-l[A-Za-z0-9_+.-]+$")
 
 
@@ -98,6 +100,44 @@ def meson_ninja_install(
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir, "install"], cwd=source)
 
 
+def _workspace_pc_file(context: BuildContext, pc_name: str) -> Path | None:
+    return first_existing(
+        *(
+            context.workspace / directory / "pkgconfig" / f"{pc_name}.pc"
+            for directory in ("lib", "lib64", "lib/x86_64-linux-gnu", "share")
+        )
+    )
+
+
+def pkgconfig_name_archives(context: BuildContext, pc_name: str) -> None:
+    """Replace the archive paths Meson writes into `Libs` with `-l` options. Idempotent.
+
+    FFmpeg's configure moves every argument that is not a `-l` option ahead of
+    the libraries, so an archive given by path comes before the library that
+    needs it and its symbols stay undefined. Archives outside the workspace are
+    optional host finds that the workspace's own libraries do not use.
+    """
+    pc_file = _workspace_pc_file(context, pc_name)
+    if pc_file is None:
+        raise BuildError(f"The workspace has no '{pc_name}.pc' file.")
+    original = pc_file.read_text(encoding="utf-8")
+    lines = original.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith("Libs:"):
+            continue
+        words = []
+        for word in line.split():
+            archive = _ARCHIVE.fullmatch(word)
+            if archive is None:
+                words.append(word)
+            elif word.startswith(f"{context.workspace}/"):
+                words += [f"-L{archive['directory']}", f"-l{archive['name']}"]
+        lines[index] = " ".join(words)
+    text = "\n".join(lines) + "\n"
+    if text != original:
+        publish_atomically(pc_file, text, mode=0o644)
+
+
 def pkgconfig_add_private_lib(context: BuildContext, pc_name: str, extra_lib: str) -> None:
     """Declare a runtime the generated `.pc` omits. Idempotent.
 
@@ -111,17 +151,7 @@ def pkgconfig_add_private_lib(context: BuildContext, pc_name: str, extra_lib: st
     if not _LINKER_FLAG.match(extra_lib):
         raise BuildError("pkgconfig_add_private_lib() received an invalid linker flag.")
 
-    pc_file: Path | None = None
-    for directory in (
-        context.workspace / "lib/pkgconfig",
-        context.workspace / "lib64/pkgconfig",
-        context.workspace / "lib/x86_64-linux-gnu/pkgconfig",
-        context.workspace / "share/pkgconfig",
-    ):
-        candidate = directory / f"{pc_name}.pc"
-        if candidate.is_file():
-            pc_file = candidate
-            break
+    pc_file = _workspace_pc_file(context, pc_name)
     if pc_file is None:
         context.logger.warn(
             f"Could not add '{extra_lib}' to the static link flags because the workspace "
