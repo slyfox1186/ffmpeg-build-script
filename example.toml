@@ -187,8 +187,9 @@ xlib = true  # X11 and XCB screen capture
 
 # GPU APIs, codec SDK headers, and hardware acceleration
 amf-headers = true  # AMD Advanced Media Framework SDK headers
+glslang = true  # Shader compiler for FFmpeg's Vulkan filters and libplacebo
 libdrm = true  # Userspace Direct Rendering Manager interface
-libplacebo = true  # Vulkan-based GPU scaling and tone mapping
+libplacebo = true  # Vulkan-based GPU scaling and tone mapping; built from source with glslang
 libvpl = true  # oneVPL API for Intel Quick Sync acceleration
 nv-codec-headers = false  # NVIDIA codec SDK headers; requires GPL/non-free mode
 opencl-sdk-git = true  # Khronos OpenCL headers, bindings, loader, and utilities

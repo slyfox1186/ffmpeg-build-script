@@ -49,6 +49,7 @@ GIT_RELEASE_PREFIXES = {
     "libwebp-git": "v",
     "opencl-sdk-git": "v",
     "vulkan-headers-git": "v",
+    "libplacebo": "v",
     "rubberband-git": "v",
     "lv2-git": "v",
 }
@@ -409,6 +410,7 @@ _UNPREFIXED_GITHUB = frozenset(
         "jemalloc/jemalloc",
         "libsndfile/libsndfile",
         "chirlu/soxr",
+        "KhronosGroup/glslang",
     }
 )
 

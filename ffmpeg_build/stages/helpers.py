@@ -75,7 +75,13 @@ def cmake_ninja_install(context: BuildContext, source: Path, build_dir: str, *op
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir, "install"], cwd=source)
 
 
-def meson_ninja_install(context: BuildContext, source: Path, build_dir: str, *options: str) -> None:
+def meson_ninja_install(
+    context: BuildContext,
+    source: Path,
+    build_dir: str,
+    *options: str,
+    env_overrides: dict[str, str] | None = None,
+) -> None:
     context.execute(
         [
             "meson",
@@ -86,6 +92,7 @@ def meson_ninja_install(context: BuildContext, source: Path, build_dir: str, *op
             *options,
         ],
         cwd=source,
+        env_overrides=env_overrides,
     )
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir], cwd=source)
     context.execute(["ninja", f"-j{context.build_threads}", "-C", build_dir, "install"], cwd=source)

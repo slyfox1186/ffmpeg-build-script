@@ -14,6 +14,7 @@ from ..runtime.fetchers import (
     freetype_release_archive_url,
     freetype_sourceforge_archive_url,
 )
+from ..runtime.paths import safe_remove_tree
 from ..runtime.versions import GNU_FALLBACK_MIRROR, GNU_PRIMARY_MIRROR
 from .helpers import (
     cmake_ninja_install,
@@ -215,6 +216,31 @@ def install_support_libraries(context: BuildContext) -> None:
             "-DVULKAN_HEADERS_ENABLE_TESTS=OFF",
         )
         context.build_done("vulkan-headers-git", vulkan_commit)
+
+    glslang_version = context.fetch_version_if_enabled(
+        "glslang", lambda: find_git_repo(context.versions, "KhronosGroup/glslang")
+    )
+    if context.build("glslang", glslang_version):
+        source = context.download(
+            f"https://github.com/KhronosGroup/glslang/archive/refs/tags/{glslang_version}.tar.gz",
+            f"glslang-{glslang_version}.tar.gz",
+        )
+        cmake_ninja_install(
+            context,
+            source,
+            "build",
+            "-DBUILD_EXTERNAL=OFF",
+            "-DBUILD_SHARED_LIBS=OFF",
+            # The optimizer needs a matching SPIRV-Tools checkout, and FFmpeg
+            # compiles its shaders without it.
+            "-DENABLE_OPT=OFF",
+            "-DGLSLANG_TESTS=OFF",
+        )
+        context.build_done("glslang", glslang_version)
+
+    # Without the glslang build, the distribution's libplacebo is used.
+    if context.package_enabled("glslang") or not context.package_enabled("libplacebo"):
+        _install_libplacebo(context)
 
     libjpeg_version = context.fetch_version_if_enabled(
         "libjpeg-turbo", lambda: find_git_repo(context.versions, "libjpeg-turbo/libjpeg-turbo")
@@ -718,3 +744,34 @@ def _install_lv2_stack(context: BuildContext) -> None:
         )
         context.build_done("lilv", lilv_version)
     context.append_configure_options_if_enabled("lilv", "--enable-lv2")
+
+
+def _install_libplacebo(context: BuildContext) -> None:
+    commit = context.build_git(
+        "https://code.videolan.org/videolan/libplacebo.git", "libplacebo", "recurse"
+    )
+    if commit is None:
+        return
+    workspace = context.workspace
+    source = context.packages / "libplacebo"
+    # Meson keeps the options of a build directory an interrupted run left.
+    safe_remove_tree(source / "build", source)
+    meson_ninja_install(
+        context,
+        source,
+        "build",
+        "--buildtype=release",
+        "--default-library=static",
+        "-Dauto_features=disabled",
+        "-Ddemos=false",
+        "-Ddovi=enabled",
+        "-Dglslang=enabled",
+        f"-Dlcms={'enabled' if context.package_enabled('lcms2') else 'disabled'}",
+        "-Dvk-proc-addr=enabled",
+        "-Dvulkan=enabled",
+        # Meson looks for static libraries only where the compiler does.
+        env_overrides={"LIBRARY_PATH": f"{workspace}/lib64:{workspace}/lib"},
+    )
+    # glslang is C++, which the generated .pc does not say.
+    pkgconfig_add_private_lib(context, "libplacebo", "-lstdc++")
+    context.build_done("libplacebo", commit)

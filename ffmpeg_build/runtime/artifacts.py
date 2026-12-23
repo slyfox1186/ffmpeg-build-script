@@ -69,6 +69,7 @@ for _same_name in (
     "gnutls",
     "libhwy",
     "lcms2",
+    "libplacebo",
     "gflags",
     "jemalloc",
     "libmysofa",
@@ -101,6 +102,10 @@ FILE_ARTIFACTS: dict[str, Callable[[Path], bool]] = {
         _executable(workspace, "bin/MP4Box") or _executable(workspace, "bin/gpac")
     ),
     "nasm": lambda workspace: _executable(workspace, "bin/nasm"),
+    "glslang": lambda workspace: (
+        _executable(workspace, "bin/glslangValidator")
+        and _any_file(workspace, "lib/libSPIRV.a", "lib64/libSPIRV.a")
+    ),
     "giflib": lambda workspace: (
         (workspace / "lib/libgif.a").is_file() and (workspace / "include/gif_lib.h").is_file()
     ),

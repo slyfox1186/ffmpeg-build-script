@@ -441,6 +441,16 @@ class SystemSetup:
             request.add("libglib2.0-dev")
         if enabled("libheif"):
             request.add("libde265-dev")
+        # FFmpeg needs a newer shader compiler and libplacebo than the older
+        # supported releases package, so theirs serve only without glslang.
+        if enabled("libplacebo") and enabled("glslang"):
+            request.require("libvulkan-dev")
+        if not enabled("glslang"):
+            for key, name in (("vulkan", "glslang-tools"), ("libplacebo", "libplacebo-dev")):
+                if enabled(key):
+                    request.add(name)
+                    if explicit(key):
+                        request.require(name)
 
         # Source builds that were turned off but are still needed by something
         # else become required host packages.

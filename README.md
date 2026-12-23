@@ -52,12 +52,25 @@ Build output starts with the version banner, including when the launcher
 needs to select Python or the builder adopts an existing workspace. The
 banner also appears first in the new build log.
 
+## Changes in 8.1.18
+
+The builder compiles glslang and libplacebo from source, so FFmpeg's Vulkan
+filters and libplacebo work on every supported release. FFmpeg 9.1 needs newer
+versions than Ubuntu 22.04 and 24.04 or Debian 12 and 13 package. A TOML file
+saved before this version has no `glslang` entry and keeps using the
+distribution's packages until you add `glslang = true`.
+
+FFmpeg no longer exports its static libraries' symbols. System libraries such
+as libssl and libcurl now use their own OpenSSL instead of the one inside
+FFmpeg. Existing workspaces rebuild FFmpeg once.
+
+A second build can take over a busy build folder on Btrfs.
+
 ## Changes in 8.1.17
 
-Vulkan and libplacebo are left out, with a warning, when the installed
-`glslang-tools` is too old to compile FFmpeg's shaders, as on Ubuntu 22.04 and
-Debian 12. The build previously failed there. A warning also names
-`vulkan-headers-git` when the Vulkan headers are too old.
+Vulkan and libplacebo are left out, with a warning, when no installed compiler
+can build FFmpeg's shaders. A warning also names `vulkan-headers-git` when the
+Vulkan headers are too old.
 
 Hosts with the JACK2 libraries keep them. The builder installs
 `libjack-jackd2-dev` there instead of `libjack-dev`, which would have removed
@@ -587,7 +600,7 @@ Space or Enter; radio markers show the active compiler. A horizontal divider
 separates Compilers from the package categories. In the wide view, Compilers
 stays visible while the package categories scroll below it.
 
-All 124 packages are grouped into 15 types. The Textual interface provides
+All 125 packages are grouped into 15 types. The Textual interface provides
 scrolling lists, compiler radio buttons, GPL/latest switches, mouse selection,
 search, and visible keyboard focus. Large terminals show categories and options
 side by side. Narrow or short terminals show one pane at a time, with the same

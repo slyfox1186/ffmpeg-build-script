@@ -266,11 +266,11 @@ class FFmpegStage:
         if not rejected:
             raise BuildError(
                 "Vulkan requires a build-time SPIR-V compiler, but neither glslangValidator, "
-                "glslang nor glslc is available. Install the host 'glslang-tools' package and retry."
+                "glslang nor glslc is available. Enable 'packages.glslang' and retry."
             )
         self.logger.warn(
             f"Omitting Vulkan and libplacebo: {', '.join(rejected)} cannot compile this FFmpeg "
-            "release's shaders. Install glslang 15.1 or newer to enable them."
+            "release's shaders. Enable 'packages.glslang' to build a current compiler."
         )
         return None
 
@@ -692,7 +692,14 @@ class FFmpegStage:
 
         extra_cflags = f"-I{workspace}/include {context.env.get('CPPFLAGS', '')} {context.env.get('CFLAGS', '')}"
         extra_cxxflags = f"-I{workspace}/include {context.env.get('CPPFLAGS', '')} {context.env.get('CXXFLAGS', '')}"
-        extra_ldflags = f"-L{workspace}/lib64 -L{workspace}/lib {context.env.get('LDFLAGS', '')}"
+        # Meson installs into the multiarch directory. It has to come before any
+        # system directory, or a system copy of the same library is linked.
+        # Without --exclude-libs, FFmpeg exports its static OpenSSL to the shared
+        # libraries it loads: the system libssl and libcurl would call into it.
+        extra_ldflags = (
+            f"-L{workspace}/lib64 -L{workspace}/lib -L{workspace}/lib/x86_64-linux-gnu "
+            f"{context.env.get('LDFLAGS', '')} -Wl,--exclude-libs,ALL"
+        )
         extra_libs = "-ldl -lpthread -lm"
 
         base: list[str] = [

@@ -253,6 +253,26 @@ def is_exclusive_regular_file(path: Path, *, raise_on_error: bool = False) -> bo
     return stat.S_ISREG(file_stat.st_mode) and file_stat.st_nlink == 1
 
 
+def _holds_lock(pid: int, directory: os.stat_result) -> bool:
+    """True when a descriptor of this process holds the lock on this directory."""
+    process = Path(f"/proc/{pid}")
+    try:
+        names = os.listdir(process / "fd")
+    except OSError:
+        return False
+    for name in names:
+        try:
+            if _same_inode(directory, os.stat(process / "fd" / name)) and any(
+                line.split()[2:5] == ["FLOCK", "ADVISORY", "WRITE"]
+                for line in (process / "fdinfo" / name).read_text().splitlines()
+                if line.startswith("lock:")
+            ):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class DirectoryLock:
     """An advisory lock held on an open directory file descriptor.
 
@@ -322,13 +342,18 @@ class DirectoryLock:
         fd = self._open()
         try:
             metadata = os.fstat(fd)
-            expected = (os.major(metadata.st_dev), os.minor(metadata.st_dev), metadata.st_ino)
+            expected = (os.major(metadata.st_dev), os.minor(metadata.st_dev))
             for line in Path("/proc/locks").read_text().splitlines():
                 fields = line.split()
                 if len(fields) < 8 or fields[1:4] != ["FLOCK", "ADVISORY", "WRITE"]:
                     continue
                 major, minor, inode = fields[5].split(":")
-                if (int(major, 16), int(minor, 16), int(inode)) == expected:
+                if int(inode) != metadata.st_ino:
+                    continue
+                # Btrfs reports a different device here than stat does.
+                if (int(major, 16), int(minor, 16)) == expected or _holds_lock(
+                    int(fields[4]), metadata
+                ):
                     return int(fields[4])
             return None
         except (OSError, ValueError) as error:

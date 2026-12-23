@@ -727,6 +727,11 @@ GROUPS: tuple[Group, ...] = (
                 ffmpeg_flags=("--enable-amf",),
             ),
             Package(
+                "glslang",
+                "Shader compiler for FFmpeg's Vulkan filters and libplacebo",
+                kind=TOOL,
+            ),
+            Package(
                 "libdrm",
                 "Userspace Direct Rendering Manager interface",
                 kind=SYSTEM,
@@ -735,9 +740,7 @@ GROUPS: tuple[Group, ...] = (
             ),
             Package(
                 "libplacebo",
-                "Vulkan-based GPU scaling and tone mapping",
-                kind=SYSTEM,
-                apt_packages=("libplacebo-dev",),
+                "Vulkan-based GPU scaling and tone mapping; built from source with glslang",
                 ffmpeg_flags=("--enable-libplacebo",),
             ),
             Package(
@@ -783,7 +786,7 @@ GROUPS: tuple[Group, ...] = (
                 "vulkan",
                 "Vulkan loader for hardware acceleration and GPU filters",
                 kind=SYSTEM,
-                apt_packages=("libvulkan-dev", "glslang-tools", "spirv-headers"),
+                apt_packages=("libvulkan-dev", "spirv-headers"),
                 ffmpeg_flags=("--enable-vulkan",),
             ),
             Package("vulkan-headers-git", "Khronos Vulkan API headers"),
@@ -897,6 +900,8 @@ LINKED_WHEN_ENABLED: tuple[tuple[str, str], ...] = (
     ("libmysofa", "zlib"),
     ("libtiff", "libzstd"),
     ("libtiff", "zlib"),
+    ("libplacebo", "glslang"),
+    ("libplacebo", "lcms2"),
     ("mediainfo-lib", "brotli"),
     ("mediainfo-lib", "zlib"),
     ("sdl2", "libiconv"),
